@@ -66,7 +66,7 @@ ui :: proc() {
 	toggle := Rect{w - 36, 0, 28, TITLE_H}
 	icon("sidebar.right", toggle, hot(toggle) ? C_BRIGHT : C_DIM, 13)
 	if clicked(toggle) do app.side_hidden = !app.side_hidden
-	else if clicked({0, 0, w, TITLE_H}) do win.drag_window = true
+	else if clicked({80, 0, w - 80, TITLE_H}) do win.drag_window = true // left of that are the close, minimize and zoom buttons
 
 	edge := Rect{w - side_w - 3, TITLE_H, 6, h - TITLE_H - STATUS_H}
 	if !app.side_hidden {

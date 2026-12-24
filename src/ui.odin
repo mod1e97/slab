@@ -719,6 +719,7 @@ find_ui :: proc(r: Rect, draw := false) {
 	if icon_button("textformat", {p.x + p.w - 90, p.y + 9, 20, 22}, 11, app.match_case) {
 		app.match_case = !app.match_case
 		find_live()
+		if app.results != nil do start_search()
 	}
 	if icon_button("chevron.up", {p.x + p.w - 68, p.y + 9, 20, 22}, 10) do find_step(-1)
 	if icon_button("chevron.down", {p.x + p.w - 47, p.y + 9, 20, 22}, 10) do find_step(1)
@@ -948,6 +949,8 @@ letter :: proc(m: u8) -> string {
 	return m >= 'A' && m <= 'Z' ? LETTERS[m - 'A':][:1] : "?"
 }
 
+REPLACE_ICON :: "arrow.2.squarepath"
+
 search_ui :: proc(r: Rect) {
 	section("SEARCH", {r.x, r.y, r.w, 26})
 	field_ui(&app.search, {r.x + 10, r.y + 28, r.w - 50, 28}, .Search, "Search in files")
@@ -955,23 +958,25 @@ search_ui :: proc(r: Rect) {
 		app.match_case = !app.match_case
 		start_search()
 	}
+	field_ui(&app.search_with, {r.x + 10, r.y + 60, r.w - 50, 28}, .Search_With, "Replace with")
 	info := ""
 	if app.results != nil {
 		n := app.results.hit_count
 		info = n == 0 ? "No results" : fmt.tprintf("%d%s results in %d files", n, n >= MAX_HITS ? "+" : "", len(app.results.hits))
 	}
 	if app.searching && app.results == nil do info = "Searching…"
-	text(FONT_SMALL, info, r.x + 12, r.y + 60, 22, C_DIM, r.x + r.w)
+	text(FONT_SMALL, info, r.x + 12, r.y + 94, 22, C_DIM, r.x + r.w - 100)
 	if app.results == nil do return
+	ready := can_replace()
+	if app.results.hit_count > 0 && button("Replace All", {r.x + r.w - 94, r.y + 94, 84, 22}, ready) do app.ask = .Replace_All
 
-	list := Rect{r.x, r.y + 84, r.w, r.h - 84}
+	list := Rect{r.x, r.y + 120, r.w, r.h - 120}
 	old := push_clip(list); defer gfx.clip = old
 	rows := 0
 	for f in app.results.hits do rows += 1 + (f.closed ? 0 : len(f.hits))
 	content := f32(rows)*ROW_H + 40
 	scroll_y(list, &app.search_scroll, content)
 	y := list.y - app.search_scroll
-	needle := app.results.match_case ? app.results.text : strings.to_lower(app.results.text, context.temp_allocator)
 	for &f in app.results.hits {
 		rr := Rect{list.x, y, list.w, ROW_H}
 		y += ROW_H
@@ -983,7 +988,12 @@ search_ui :: proc(r: Rect) {
 			end := text(FONT_UI, base_name(f.path), rr.x + 44, rr.y, rr.h, C_TEXT, rr.x + rr.w - 50)
 			count := fmt.tprint(len(f.hits))
 			text(FONT_SMALL, dir_name(f.path), end + 8, rr.y, rr.h, C_DIM, rr.x + rr.w - 44)
-			text(FONT_SMALL, count, rr.x + rr.w - 16 - text_width(FONT_SMALL, count), rr.y, rr.h, C_DIM)
+			if ready && hot(rr) {
+				if icon_button(REPLACE_ICON, {rr.x + rr.w - 32, rr.y + 1, 22, 20}, 11) {
+					replace_in_files(&f)
+					input.pressed = false
+				}
+			} else do text(FONT_SMALL, count, rr.x + rr.w - 16 - text_width(FONT_SMALL, count), rr.y, rr.h, C_DIM)
 			if clicked(rr) do f.closed = !f.closed
 		}
 		if f.closed do continue
@@ -991,19 +1001,23 @@ search_ui :: proc(r: Rect) {
 			y += f32(len(f.hits))*ROW_H
 			continue
 		}
-		for h in f.hits {
+		for &h in f.hits {
 			rr = {list.x, y, list.w, ROW_H}
 			y += ROW_H
 			if rr.y + ROW_H < list.y do continue
 			if rr.y > list.y + list.h do break
 			if hot(rr) do fill(rr, C_HOVER)
-			at := find_next(transmute([]u8)h.text, needle, 0, app.results.match_case)
 			x := rr.x + 40
 			right := rr.x + rr.w - 14
-			if at >= 0 {
-				x0 := x + text_width(FONT_UI, h.text[:at])
-				fill({x0, rr.y + 3, text_width(FONT_UI, h.text[at:at + h.len]), rr.h - 6}, C_MATCH, 2)
+			if ready && hot(rr) {
+				right -= 20
+				if icon_button(REPLACE_ICON, {rr.x + rr.w - 32, rr.y + 1, 22, 20}, 11) {
+					replace_in_files(&f, &h)
+					input.pressed = false
+				}
 			}
+			x0 := x + text_width(FONT_UI, h.text[:h.at])
+			fill({x0, rr.y + 3, text_width(FONT_UI, h.text[h.at:h.at + h.len]), rr.h - 6}, C_MATCH, 2)
 			text(FONT_UI, h.text, x, rr.y, rr.h, C_TEXT, right)
 			if clicked(rr) {
 				path := strings.concatenate({app.root, "/", f.path}, context.temp_allocator)

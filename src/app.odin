@@ -21,11 +21,11 @@ Tab :: struct {
 	preview: bool, // replaced by the next file opened with a single click
 }
 View :: enum {Files, Search, Git}
-Focus :: enum {Editor, Find, Replace, Search, Commit, Palette}
+Focus :: enum {Editor, Find, Replace, Search, Search_With, Commit, Palette}
 Palette :: enum {None, Files, Branches, New_File, New_Folder, Rename}
 Pal_Item :: struct {label, detail: string, score: int}
 Menu :: enum {None, Tree, Tab}
-Ask :: enum {None, Discard, Discard_All, Trash}
+Ask :: enum {None, Discard, Discard_All, Trash, Replace_All}
 
 app: struct {
 	root, repo:   string, // folder shown, and the repository it is in
@@ -44,7 +44,7 @@ app: struct {
 	caret:        Rect, // of the focused text, for input methods
 	saved_zoom:   f32,
 
-	find, replace, search, commit, pal: Buffer, // text fields
+	find, replace, search, search_with, commit, pal: Buffer, // text fields
 	find_open:    bool,
 	match_case:   bool,
 	pal_mode:     Palette,
@@ -89,7 +89,7 @@ app_init :: proc(target: string) {
 	if d := os.get_env("SLAB_STATE", context.temp_allocator); d != "" do app.state_dir = strings.clone(d)
 	app.side_w = 340
 	app.log_limit = 200
-	for f in ([]^Buffer{&app.find, &app.replace, &app.search, &app.commit, &app.pal}) {
+	for f in ([]^Buffer{&app.find, &app.replace, &app.search, &app.search_with, &app.commit, &app.pal}) {
 		buffer_init(f)
 		f.single = f != &app.commit
 	}
@@ -133,6 +133,8 @@ set_root :: proc(path: string) {
 		j^ = nil
 	}
 	app.status_running, app.log_running = false, false
+	sync.atomic_add(&jobs.search_gen, 1) // a search still running belongs to the old folder
+	app.searching = false
 	repo := find_repo(path)
 	delete(app.root)
 	delete(app.repo)
@@ -372,6 +374,7 @@ app_tick :: proc() {
 	switch ask {
 	case .None:
 	case .Trash: ask_trash(app.target)
+	case .Replace_All: ask_replace_all()
 	case .Discard, .Discard_All: ask_discard(ask == .Discard_All, app.target)
 	}
 }
@@ -411,6 +414,17 @@ ask_discard :: proc(all: bool, path: string) {
 	for t in trash do if !move_to_trash(t) do notify(fmt.tprintf("Could not move %s to the Trash", base_name(t)))
 	if len(restore) > 3 do git_op("Discard", restore[:])
 	app.disk_files = true
+}
+
+ask_replace_all :: proc() {
+	if !can_replace() do return
+	j := app.results
+	with := string(app.search_with.text[:])
+	files := len(j.hits)
+	count := j.hit_count >= MAX_HITS ? fmt.tprintf("all matches (more than %d)", MAX_HITS) : fmt.tprintf("%d match%s in %d file%s", j.hit_count, j.hit_count == 1 ? "" : "es", files, files == 1 ? "" : "s")
+	title := with == "" ? fmt.tprintf("Delete %s of “%s”?", count, j.text) : fmt.tprintf("Replace %s of “%s” with “%s”?", count, j.text, with)
+	if confirm(title, "Only files open in a tab can be undone with ⌘Z.", with == "" ? "Delete" : "Replace") do replace_in_files()
+	win.redraw = true
 }
 
 reveal_in_finder :: proc(path: string) {
@@ -586,6 +600,18 @@ palette_accept :: proc() {
 
 // --- find
 
+// Writes everything from the first to the last match, with the matches replaced. The rest of the text stays as it is.
+replace_matches :: proc(sb: ^strings.Builder, text: []u8, needle, with: string, match_case: bool) -> (first, end, n: int) {
+	for at := find_next(text, needle, 0, match_case); at >= 0; at = find_next(text, needle, end, match_case) {
+		if n == 0 do first = at
+		else do strings.write_bytes(sb, text[end:at])
+		strings.write_string(sb, with)
+		end = at + len(needle)
+		n += 1
+	}
+	return
+}
+
 find_step :: proc(dir: int) {
 	b := active_buffer()
 	needle := string(app.find.text[:])
@@ -633,16 +659,8 @@ replace_one :: proc(all: bool) {
 		find_step(1)
 		return
 	}
-	// one edit covering the first to the last match
 	sb := strings.builder_make(context.temp_allocator)
-	first, end, n := -1, 0, 0
-	for at := find_next(b.text[:], needle, 0, app.match_case); at >= 0; at = find_next(b.text[:], needle, end, app.match_case) {
-		if first < 0 do first = at
-		else do strings.write_string(&sb, string(b.text[end:at]))
-		strings.write_string(&sb, with)
-		end = at + len(needle)
-		n += 1
-	}
+	first, end, n := replace_matches(&sb, b.text[:], needle, with, app.match_case)
 	if n == 0 do return
 	b.group += 1
 	edit(b, first, end, strings.to_string(sb))
@@ -689,6 +707,7 @@ focused :: proc() -> ^Buffer {
 	case .Find: return &app.find
 	case .Replace: return &app.replace
 	case .Search: return &app.search
+	case .Search_With: return &app.search_with
 	case .Commit: return &app.commit
 	case .Palette: return &app.pal
 	}
@@ -810,6 +829,17 @@ handle_key :: proc(k: Key) -> bool {
 		app.find_open = true
 		app.focus = .Find
 		return true
+	case 'h':
+		if !shift do break
+		show_view(.Search)
+		if s := selected_text(); s != "" {
+			set_field(&app.search, s)
+			start_search()
+		}
+		app.search.anchor, app.search.cursor = 0, len(app.search.text)
+		app.search_with.anchor, app.search_with.cursor = 0, len(app.search_with.text)
+		app.focus = len(app.search.text) == 0 ? .Search : .Search_With
+		return true
 	case 'g': find_step(shift ? -1 : 1); return true
 	case '=', '+': zoom(gfx.code_size + 1); return true
 	case '-': zoom(gfx.code_size - 1); return true
@@ -839,10 +869,14 @@ handle_key :: proc(k: Key) -> bool {
 			return true
 		case KEY_TAB: app.focus = app.focus == .Find ? .Replace : .Find; return true
 		}
-	case .Search:
+	case .Search, .Search_With:
 		switch k.code {
-		case KEY_RETURN, KEY_ENTER: start_search(); return true
-		case KEY_TAB: return true
+		case KEY_RETURN, KEY_ENTER:
+			if app.focus == .Search_With && (cmd || alt) {
+				if can_replace() do app.ask = .Replace_All
+			} else do start_search()
+			return true
+		case KEY_TAB: app.focus = app.focus == .Search ? .Search_With : .Search; return true
 		}
 	case .Commit:
 		switch k.code {

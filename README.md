@@ -25,11 +25,15 @@ Needs [Odin](https://odin-lang.org) on the PATH, the Xcode command line tools, a
 | ⌘O, ⌘N | open folder or file, new file (`a/b/c.ts` makes the folders) |
 | ⌘F, ⌘G, ⇧⌘G | find, next, previous |
 | ⇧⌘F, ⇧⌘E, ⌃⇧G | search, files, source control |
+| ⇧⌘H, ⌘↩ | replace in files, replace all (in the replace box; asks first) |
 | ⌘W, ⇧⌘T, ⌘1–9 | close tab, reopen, switch |
 | ⌘B, ⌘+, ⌘−, ⌘0 | sidebar, zoom |
 | ⌘↩ | commit (in the message box; commits everything if nothing is staged) |
 
 Files save themselves a second after the last edit. If a file also changed on disk, slab does not overwrite it.
+
+In the search panel, the button on a file or a match replaces just that and opens the file, so ⌘Z undoes it.
+Replace All changes files that are not open directly on disk; undo those with git.
 
 ## Code
 

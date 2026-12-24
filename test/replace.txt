@@ -1,0 +1,104 @@
+# project replace. The rows of the result list are 22 apart, the first file is at y=198, its button at x=-21
+sh rm -rf src docs README.md tsconfig.json; mkdir d; printf 'Foo foo\r\nx foo\r\n' > d/crlf.txt
+sh printf 'foo one\nfoo foo two\n' > a.txt; printf 'foo\n' > b.txt; chmod 755 b.txt; printf 'foo\0foo' > bin.dat
+sh printf 'foo\n' > node_modules/x.js; echo foo > ../outside.txt; ln -s ../outside.txt link.txt; ln -s b.txt twice.txt
+wait
+key cmd+shift+h
+type foo
+wait
+expect-state changes=14 ahead=1 hits=7 notice=
+key tab
+type foofoo
+
+# no means no
+confirm no
+key cmd+enter
+wait
+expect-file b.txt foo\n
+
+# one match: the second on its line, in a tab, saved, and undone
+click -21 264
+wait
+expect-tab a.txt
+expect-file a.txt foo one\nfoo foofoo two\n
+key cmd+z
+key cmd+s
+wait
+expect-file a.txt foo one\nfoo foo two\n
+
+# everything, once each, though the new text contains the old; b.txt and crlf.txt are not open
+view search
+click -200 110
+key enter
+wait
+confirm yes
+click -50 172
+wait
+expect-file a.txt foofoo one\nfoofoo foofoo two\n
+expect-file b.txt foofoo\n
+expect-file d/crlf.txt foofoo foofoo\r\nx foofoo\r\n
+expect-file node_modules/x.js foo\n
+expect foofoo one\nfoofoo foofoo two\n
+sh test -x b.txt && test -L link.txt && test -L twice.txt && test "$(cat ../outside.txt)" = foo && printf 'foo\0foo' | cmp - bin.dat
+key esc
+key cmd+z
+key cmd+s
+wait
+expect-file a.txt foo one\nfoo foo two\n
+
+# one file, case kept apart, deleting; the results are older than the unsaved edit in the tab
+sh printf 'Foo foo\r\nx foo\r\n' > d/crlf.txt; printf 'foo\n' > b.txt
+open a.txt
+key cmd+up
+type foo new\n
+case on
+key cmd+shift+h
+key enter
+wait
+key cmd+a
+key backspace
+click -21 198
+wait
+expect-file a.txt  new\n one\n  two\n
+expect-file b.txt foo\n
+key esc
+
+# a file that cannot be written is reported, the others still change
+sh chmod 444 b.txt
+key cmd+shift+h
+type bar
+key cmd+enter
+wait
+expect-file b.txt foo\n
+expect-file d/crlf.txt Foo bar\r\nx bar\r\n
+expect-state changes=14 ahead=1 hits=1 notice=Replaced 2 matches in 1 file. Could not change b.txt
+
+# more matches than the list holds: all of them still change
+sh chmod 644 b.txt; i=0; while [ $i -lt 9 ]; do yes foo | head -n 1500 > many$i.txt; i=$((i+1)); done
+key cmd+shift+h
+key enter
+wait
+key cmd+enter
+wait
+sh ! grep -q foo many*.txt b.txt && test "$(cat many*.txt | grep -c '^bar$')" = 13500
+
+# unsaved edits and a change on disk: neither version is touched
+sh rm many*.txt; echo bar disk > b.txt
+wait
+open b.txt
+type mine 
+sh echo bar other > b.txt
+key cmd+shift+h
+key enter
+wait
+key cmd+a
+type baz
+key cmd+shift+f
+key cmd+a
+type bar
+wait
+key tab
+key cmd+enter
+wait
+expect-file b.txt bar other\n
+expect mine bar disk\n

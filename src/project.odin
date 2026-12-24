@@ -35,7 +35,7 @@ Commit :: struct {
 	files:    ^Job, // when expanded
 	open:     bool,
 }
-Hit :: struct {line, col, len: int, text: string}
+Hit :: struct {line, col, len: int, text: string, at: int} // the match starts at text[at]
 File_Hits :: struct {path: string, hits: []Hit, closed: bool}
 
 Job :: struct {
@@ -390,6 +390,7 @@ list_files :: proc(j: ^Job) { // j.repo holds the folder here
 }
 
 MAX_HITS :: 5000
+MAX_SEARCH_SIZE :: 8*1024*1024
 
 search_files :: proc(j: ^Job) {
 	WORKERS :: 6
@@ -415,11 +416,11 @@ search_files :: proc(j: ^Job) {
 			if sync.atomic_load(&jobs.search_gen) != s.j.gen do return
 			free_all(context.temp_allocator)
 			path := strings.concatenate({s.j.repo, "/", s.j.files[i]}, context.temp_allocator)
-			fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {})
+			fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW}) // a link's target is searched under its own name, or is not ours
 			if fd < 0 do continue
 			st: posix.stat_t
 			size := posix.fstat(fd, &st) == .OK && posix.S_ISREG(st.st_mode) ? int(st.st_size) : 0
-			if size > 0 && size < 8*1024*1024 {
+			if size > 0 && size < MAX_SEARCH_SIZE {
 				resize(&buf, size)
 				got := posix.read(fd, raw_data(buf), uint(size))
 				resize(&buf, max(int(got), 0))
@@ -481,7 +482,7 @@ find_all :: proc(text: []u8, needle: string, match_case: bool, hits: ^[dynamic]H
 		for start < at && (text[start] == ' ' || text[start] == '\t') do start += 1
 		if at - start > 40 do start = at - 30
 		for start < at && text[start] & 0xC0 == 0x80 do start += 1
-		append(hits, Hit{line = line, col = at - line_start, len = len(needle), text = string(text[start:max(end, at + len(needle))])})
+		append(hits, Hit{line = line, col = at - line_start, len = len(needle), text = string(text[start:max(end, at + len(needle))]), at = at - start})
 		if len(hits) >= 1000 do return
 	}
 }
@@ -549,6 +550,100 @@ start_search :: proc() {
 	j.match_case = app.match_case
 	app.searching = true
 	job_start(j)
+}
+
+can_replace :: proc() -> bool { // only what the list shows, so never while it is out of date
+	return app.results != nil && app.results.hit_count > 0 && !app.searching && app.search_due == {}
+}
+
+// Replaces one hit, one file, or everything found. Files are matched again as they are now, the results may be old.
+// Open files change through their buffer. One hit or one file opens a tab, so it can be undone.
+replace_in_files :: proc(only: ^File_Hits = nil, hit: ^Hit = nil) {
+	if !can_replace() || git_busy() do return
+	j := app.results
+	needle := j.match_case ? j.text : strings.to_lower(j.text, context.temp_allocator)
+	with := string(app.search_with.text[:])
+	paths := make([dynamic]string, context.temp_allocator)
+	if only != nil do append(&paths, only.path)
+	else if j.hit_count >= MAX_HITS do append(&paths, ..j.files[:]) // the search stopped early, so look everywhere
+	else do for f in j.hits do append(&paths, f.path)
+
+	sb: strings.Builder
+	strings.builder_init(&sb)
+	defer strings.builder_destroy(&sb)
+	files, count, failed := 0, 0, 0
+	failed_name := ""
+	for rel in paths {
+		path := strings.concatenate({j.repo, "/", rel}, context.temp_allocator)
+		strings.builder_reset(&sb)
+		b: ^Buffer
+		if only != nil {
+			b = open_file(path)
+			if b == nil do return
+		} else do for t in app.tabs do if t.buf != nil && t.buf.path == path do b = t.buf
+		n, ok := 0, false
+		if b != nil {
+			buffer_reload(b)
+			if b.binary do continue
+			if !b.conflict {
+				first, end: int
+				if hit != nil {
+					if hit.line < len(b.lines) {
+						first = b.lines[hit.line] + hit.col
+						end = first + len(needle)
+						if end <= len(b.text) && find_next(b.text[:end], needle, first, j.match_case) == first do n = 1
+					}
+					strings.write_string(&sb, with)
+				} else do first, end, n = replace_matches(&sb, b.text[:], needle, with, j.match_case)
+				if n == 0 do continue
+				s := strings.to_string(sb)
+				moved :: proc(p, first, end, size: int) -> int {
+					return p <= first ? p : p >= end ? p + size - (end - first) : min(p, first + size)
+				}
+				c, a := moved(b.cursor, first, end, len(s)), moved(b.anchor, first, end, len(s))
+				b.group += 1
+				edit(b, first, end, s)
+				b.group += 1
+				if only == nil {
+					b.cursor, b.anchor = snap(b, c), snap(b, a)
+					b.reveal = false
+				}
+				buffer_save(b)
+				ok = !b.dirty
+			}
+		} else {
+			cpath := strings.clone_to_cstring(path, context.temp_allocator)
+			st: posix.stat_t
+			if posix.lstat(cpath, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_size >= MAX_SEARCH_SIZE do continue
+			raw, err := os.read_entire_file(path, context.allocator)
+			defer delete(raw)
+			if err == nil {
+				if is_binary(raw) do continue
+				// raw bytes, so line endings stay as they are
+				first := find_next(raw, needle, 0, j.match_case)
+				if first < 0 do continue
+				strings.write_bytes(&sb, raw[:first])
+				end: int
+				_, end, n = replace_matches(&sb, raw, needle, with, j.match_case)
+				strings.write_bytes(&sb, raw[end:])
+				ok = os.write_entire_file(path, sb.buf[:]) == nil
+			}
+		}
+		if ok {
+			files += 1
+			count += n
+		} else {
+			failed += 1
+			failed_name = rel
+		}
+	}
+	msg := count == 0 ? "Nothing replaced" : fmt.tprintf("Replaced %d match%s in %d file%s", count, count == 1 ? "" : "es", files, files == 1 ? "" : "s")
+	if failed == 1 do msg = fmt.tprintf("%s. Could not change %s", msg, failed_name)
+	if failed > 1 do msg = fmt.tprintf("%s. Could not change %d files, such as %s", msg, failed, failed_name)
+	if count == 0 && failed == 0 do msg = "The files have changed, searching again"
+	notify(msg)
+	app.disk_files = true
+	start_search()
 }
 
 load_diff :: proc(d: ^Diff) {
@@ -642,10 +737,12 @@ job_finished :: proc(j: ^Job) {
 			job_free(j)
 			return
 		}
+		if old := app.results; old != nil && old.text == j.text && old.repo == j.repo { // refreshed: keep the place
+			for f in old.hits do if f.closed do for &g in j.hits do if g.path == f.path do g.closed = true
+		} else do app.search_scroll = 0
 		job_free(app.results)
 		app.results = j
 		app.searching = false
-		app.search_scroll = 0
 	case .Blame:
 		job_free(app.blame)
 		app.blame = j

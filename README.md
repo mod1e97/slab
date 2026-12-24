@@ -1,6 +1,6 @@
 # slab
 
-A small, fast code editor for one Mac: tabs, file tree, project search, git with side-by-side diffs and a commit graph.
+A small, fast code editor for macOS: tabs, file tree, project search, git with side-by-side diffs and a commit graph.
 Written in Odin on plain AppKit and CoreText. No extensions, language servers or linting.
 
 Measured on an M4 with `./bench.sh`, full-screen window: first frame about 80–100 ms after launch, about 60 MB of
@@ -8,7 +8,7 @@ memory (44 MB of that is the window's two pixel buffers). The first launch after
 
 ## Build
 
-Needs [Odin](https://odin-lang.org) on the PATH, the Xcode command line tools, and JetBrains Mono.
+Needs macOS 14 or later (only tried on Apple silicon), [Odin](https://odin-lang.org) on the PATH, the Xcode command line tools, and JetBrains Mono.
 
     ./build.sh                                      # build/slab.app
     ./install.sh                                    # build, copy to /Applications, add the slab command
@@ -47,3 +47,7 @@ Replace All changes files that are not open directly on disk; undo those with gi
 Session files live in the folder `SLAB_STATE` names, or Application Support.
 
 Not there: built-in terminal, multiple cursors, git marks in the gutter.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

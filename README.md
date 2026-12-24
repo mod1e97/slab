@@ -43,9 +43,9 @@ Needs macOS 14 or later (only tried on Apple silicon), [Odin](https://odin-lang.
 ### Several repositories
 
 Open a folder that holds repositories, such as `~/code`, and they are all in one window. One of them is current: the one
-of the tab you click, or the one you pick with ⌘R. Source control, ⌘P and search are about that one. ⌘P looks in the
-others when it finds nothing, "All repos" in the search panel searches everywhere, and source control lists the other
-repositories with changes at the bottom. Only repositories directly inside the folder count.
+of the tab you click, or the one you pick with ⌘R. Commits, the graph, ⌘P and search are about that one. ⌘P looks in the
+others when it finds nothing, and "All repos" in the search panel searches everywhere. Source control lists the staged
+and unstaged changes of all of them; staging, discarding or opening one there makes its repository current. Only repositories directly inside the folder count.
 
 ## Good to know
 

@@ -879,8 +879,10 @@ side_ui :: proc(r: Rect) {
 		on := app.view == v
 		icon(name, b, on || hot(b) ? C_BRIGHT : C_DIM, 14)
 		if on do fill({b.x + 6, b.y + b.h - 2, b.w - 12, 2}, C_ACCENT)
-		if v == .Git && app.git.status != nil && len(app.git.status.changes) > 0 {
-			s := fmt.tprint(min(len(app.git.status.changes), 999))
+		changes := 0
+		if v == .Git do for repo in app.repos do changes += change_count(repo)
+		if changes > 0 {
+			s := fmt.tprint(min(changes, 999))
 			w := max(text_width(FONT_TAG, s) + 7, 14)
 			fill({b.x + 22, b.y + 17, w, 13}, C_BUTTON_HOT, 6)
 			text(FONT_TAG, s, b.x + 22 + (w - text_width(FONT_TAG, s))*0.5, b.y + 17, 13, C_BRIGHT)
@@ -1085,7 +1087,6 @@ search_ui :: proc(r: Rect) {
 // --- source control
 
 git_ui :: proc(r: Rect) {
-	r := r
 	if app.git.path == "" {
 		text(FONT_UI, "This folder is not a git repository.", r.x + 14, r.y + 8, 24, C_DIM, r.x + r.w - 10)
 		return
@@ -1095,18 +1096,21 @@ git_ui :: proc(r: Rect) {
 		end := text(FONT_UI, base_name(app.git.path), r.x + 12, r.y, 26, C_BRIGHT, head.x + head.w - 24)
 		icon("chevron.down", {end + 6, r.y, 12, 26}, hot(head) ? C_BRIGHT : C_DIM, 9)
 		if clicked(head) do open_palette(.Repos)
-		others_ui(&r)
 	} else do section("SOURCE CONTROL", {r.x, r.y, r.w, 26})
 	if icon_button("arrow.clockwise", {r.x + r.w - 30, r.y + 2, 24, 22}, 11) {
-		if app.git.status != nil && app.git.status.upstream != "" do git_op("Fetch", {"fetch"})
+		if app.git.status != nil && app.git.status.upstream != "" do git_op(app.git, "Fetch", {"fetch"})
 		refresh_git(app.git)
 	}
-	if app.git.status == nil do return
+	@(static) loading: Job
 	st := app.git.status
+	if st == nil {
+		if !app.multi do return
+		st = &loading // the others can be shown already
+	}
 	y := r.y + 28
 	lines := clamp(len(app.commit.lines), 1, 8)
 	fh := f32(lines)*18 + 10
-	field_ui(&app.commit, {r.x + 10, y, r.w - 20, fh}, .Commit, fmt.tprintf("Message (⌘↩ to commit on “%s”)", st.branch))
+	field_ui(&app.commit, {r.x + 10, y, r.w - 20, fh}, .Commit, app.multi ? fmt.tprintf("Message (⌘↩ to commit %s)", base_name(app.git.path)) : fmt.tprintf("Message (⌘↩ to commit on “%s”)", st.branch))
 	y += fh + 8
 
 	br := Rect{r.x + 10, y, r.w - 20, 28}
@@ -1121,12 +1125,29 @@ git_ui :: proc(r: Rect) {
 	}
 	y += 36
 
-	staged, unstaged := 0, 0
-	for c in st.changes {
-		if c.x != ' ' && c.x != '?' && !is_conflict(c) do staged += 1
-		if c.y != ' ' || is_conflict(c) do unstaged += 1
+	// Every repository with changes, in a fixed order. Doing something in one makes it the current one.
+	count_groups :: proc(r: ^Repo) -> (n: [2]int) { // staged, not staged
+		if r.status != nil do for c in r.status.changes {
+			if c.x != ' ' && c.x != '?' && !is_conflict(c) do n[0] += 1
+			if c.y != ' ' || is_conflict(c) do n[1] += 1
+		}
+		return
 	}
-	rows := (staged > 0 ? staged + 1 : 0) + (unstaged > 0 ? unstaged + 1 : 0)
+	rows := 0
+	for repo in app.repos {
+		n := count_groups(repo)
+		if n == {} do continue
+		if app.multi {
+			if repo == app.git && app.git_reveal { // two rows, so its first group shows too
+				top := f32(rows)*ROW_H
+				if top < app.git_scroll || top + ROW_H*2 > app.git_scroll + app.git_list_h do app.git_scroll = top
+			}
+			rows += 1
+			if repo.folded do continue
+		}
+		for count in n do if count > 0 do rows += count + 1
+	}
+	if app.git.status != nil do app.git_reveal = false
 	content := f32(rows)*ROW_H
 	left := r.y + r.h - y
 	list_h :: proc(left, content: f32) -> f32 { // always leaves room for a few commits
@@ -1135,72 +1156,104 @@ git_ui :: proc(r: Rect) {
 	}
 	on_split := rows > 0 && drag_split({r.x, y, r.w, left}, list_h(left, content) + 6, &app.git_split, true)
 	list := Rect{r.x, y, r.w, list_h(left, content)}
+	app.git_list_h = list.h
 	if rows > 0 {
 		old := push_clip(list)
 		scroll_y(list, &app.git_scroll, content)
 		ry := list.y - app.git_scroll
-		for group in 0 ..< 2 {
-			count := group == 0 ? staged : unstaged
-			if count == 0 do continue
-			hr := Rect{list.x, ry, list.w, ROW_H}
-			ry += ROW_H
-			text(FONT_UI, group == 0 ? "Staged Changes" : "Changes", hr.x + 12, hr.y, hr.h, C_TEXT)
-			n := fmt.tprint(count)
-			nw := text_width(FONT_SMALL, n)
-			fill({hr.x + hr.w - 23 - nw, hr.y + 3, nw + 10, 16}, C_SELECTED, 8)
-			text(FONT_SMALL, n, hr.x + hr.w - 18 - nw, hr.y, hr.h, C_TEXT)
-			if hot(hr) {
-				bx := hr.x + hr.w - 54 - nw
-				if group == 0 {
-					if icon_button("minus", {bx, hr.y + 1, 22, 20}, 11) do git_op("Unstage", {"reset", "-q"})
-				} else {
-					if icon_button("plus", {bx, hr.y + 1, 22, 20}, 11) {
-						save_all()
-						git_op("Stage", {"add", "-A"})
-					}
-					if icon_button("arrow.uturn.backward", {bx - 24, hr.y + 1, 22, 20}, 11) do app.ask = .Discard_All
-				}
-			}
-			for c in st.changes {
-				in_index := c.x != ' ' && c.x != '?' && !is_conflict(c)
-				if group == 0 ? !in_index : c.y == ' ' && !is_conflict(c) do continue
-				rr := Rect{list.x, ry, list.w, ROW_H}
+		pending := app.git_reveal
+		for repo in app.repos {
+			counts := count_groups(repo)
+			if counts == {} do continue
+			if app.multi {
+				hr := Rect{list.x, ry, list.w, ROW_H}
 				ry += ROW_H
-				if rr.y + ROW_H < list.y || rr.y > list.y + list.h do continue
-				h := hot(rr)
-				if h do fill(rr, C_HOVER)
-				mark := group == 0 ? c.x : status_letter(c)
-				color := mark_color(mark, C_TEXT)
-				file_icon(base_name(c.path), {rr.x + 12, rr.y, 18, rr.h})
-				right := rr.x + rr.w - (h ? 76 : 30)
-				end := text(FONT_UI, base_name(c.path), rr.x + 34, rr.y, rr.h, color, right)
-				if end + 16 < right do text(FONT_SMALL, dir_name(c.path), end + 8, rr.y, rr.h, C_DIM, right)
-				text(FONT_TAG, letter(mark), rr.x + rr.w - 21, rr.y, rr.h, color)
-				if h {
-					bx := rr.x + rr.w - 48
+				current := repo == app.git
+				fill(hr, current || hot(hr) ? C_SELECTED : C_HOVER)
+				fold := Rect{hr.x + 4, hr.y, 18, hr.h}
+				icon(repo.folded ? "chevron.right" : "chevron.down", fold, C_DIM, 9)
+				count := fmt.tprint(len(repo.status.changes))
+				cx := hr.x + hr.w - 18 - text_width(FONT_SMALL, count)
+				text(FONT_SMALL, count, cx, hr.y, hr.h, mark_color('M', C_DIM))
+				end := text(FONT_UI, base_name(repo.path), hr.x + 24, hr.y, hr.h, current ? C_BRIGHT : C_TEXT, cx - 8)
+				if end + 24 < cx do text(FONT_SMALL, repo.status.branch, end + 8, hr.y, hr.h, C_DIM, cx - 8)
+				if clicked(hr) {
+					if current || hot(fold) do repo.folded = !repo.folded
+					else do set_repo(repo)
+				}
+				if repo.folded do continue
+			}
+			for group in 0 ..< 2 {
+				count := counts[group]
+				if count == 0 do continue
+				hr := Rect{list.x, ry, list.w, ROW_H}
+				ry += ROW_H
+				text(FONT_UI, group == 0 ? "Staged Changes" : "Changes", hr.x + 12, hr.y, hr.h, C_TEXT)
+				n := fmt.tprint(count)
+				nw := text_width(FONT_SMALL, n)
+				fill({hr.x + hr.w - 23 - nw, hr.y + 3, nw + 10, 16}, C_SELECTED, 8)
+				text(FONT_SMALL, n, hr.x + hr.w - 18 - nw, hr.y, hr.h, C_TEXT)
+				if hot(hr) {
+					bx := hr.x + hr.w - 54 - nw
 					if group == 0 {
-						if icon_button("minus", {bx, rr.y + 1, 22, 20}, 11) {
-							if c.old != "" do git_op("Unstage", {"reset", "-q", "--", c.path, c.old})
-							else do git_op("Unstage", {"reset", "-q", "--", c.path})
-							input.pressed = false
-						}
+						if icon_button("minus", {bx, hr.y + 1, 22, 20}, 11) do git_op(repo, "Unstage", {"reset", "-q"})
 					} else {
-						if icon_button("plus", {bx, rr.y + 1, 22, 20}, 11) {
+						if icon_button("plus", {bx, hr.y + 1, 22, 20}, 11) {
 							save_all()
-							git_op("Stage", {"add", "-A", "--", c.path})
-							input.pressed = false
+							git_op(repo, "Stage", {"add", "-A"})
 						}
-						if icon_button("arrow.uturn.backward", {bx - 24, rr.y + 1, 22, 20}, 11) {
-							delete(app.target)
-							app.target = strings.clone(c.path)
-							app.ask = .Discard
-							input.pressed = false
+						if icon_button("arrow.uturn.backward", {bx - 24, hr.y + 1, 22, 20}, 11) {
+							set_repo(repo)
+							app.ask = .Discard_All
 						}
 					}
 				}
-				if clicked(rr) do open_change(c, group == 0)
+				for c in repo.status.changes {
+					in_index := c.x != ' ' && c.x != '?' && !is_conflict(c)
+					if group == 0 ? !in_index : c.y == ' ' && !is_conflict(c) do continue
+					rr := Rect{list.x, ry, list.w, ROW_H}
+					ry += ROW_H
+					if rr.y + ROW_H < list.y || rr.y > list.y + list.h do continue
+					h := hot(rr)
+					if h do fill(rr, C_HOVER)
+					mark := group == 0 ? c.x : status_letter(c)
+					color := mark_color(mark, C_TEXT)
+					file_icon(base_name(c.path), {rr.x + 12, rr.y, 18, rr.h})
+					right := rr.x + rr.w - (h ? 76 : 30)
+					end := text(FONT_UI, base_name(c.path), rr.x + 34, rr.y, rr.h, color, right)
+					if end + 16 < right do text(FONT_SMALL, dir_name(c.path), end + 8, rr.y, rr.h, C_DIM, right)
+					text(FONT_TAG, letter(mark), rr.x + rr.w - 21, rr.y, rr.h, color)
+					if h {
+						bx := rr.x + rr.w - 48
+						if group == 0 {
+							if icon_button("minus", {bx, rr.y + 1, 22, 20}, 11) {
+								if c.old != "" do git_op(repo, "Unstage", {"reset", "-q", "--", c.path, c.old})
+								else do git_op(repo, "Unstage", {"reset", "-q", "--", c.path})
+								input.pressed = false
+							}
+						} else {
+							if icon_button("plus", {bx, rr.y + 1, 22, 20}, 11) {
+								save_all()
+								git_op(repo, "Stage", {"add", "-A", "--", c.path})
+								input.pressed = false
+							}
+							if icon_button("arrow.uturn.backward", {bx - 24, rr.y + 1, 22, 20}, 11) {
+								delete(app.target)
+								app.target = strings.clone(c.path)
+								set_repo(repo)
+								app.ask = .Discard
+								input.pressed = false
+							}
+						}
+					}
+					if clicked(rr) {
+						set_repo(repo)
+						open_change(c, group == 0)
+					}
+				}
 			}
 		}
+		app.git_reveal = pending // what was clicked here is in view
 		scrollbar(list, &app.git_scroll, content)
 		gfx.clip = old
 	}
@@ -1209,35 +1262,6 @@ git_ui :: proc(r: Rect) {
 	section("GRAPH", {r.x, y + 1, r.w, 26})
 	graph_ui({r.x, y + 27, r.w, r.y + r.h - y - 27})
 	if on_split do fill({r.x, y - 1, r.w, 3}, C_ACCENT)
-}
-
-// The other repositories with changes, at the bottom of the panel. Takes its room from r.
-others_ui :: proc(r: ^Rect) {
-	n := 0
-	for o in app.repos do if o != app.git && change_count(o) > 0 do n += 1
-	if n == 0 do return
-	h := f32(min(n, 6))*ROW_H + 30
-	if r.h < h + 300 do return
-	r.h -= h
-	y := r.y + r.h
-	fill({r.x, y, r.w, 1}, C_BORDER)
-	section("ALSO CHANGED", {r.x, y + 1, r.w, 25})
-	list := Rect{r.x, y + 26, r.w, h - 30}
-	old := push_clip(list); defer gfx.clip = old
-	scroll_y(list, &app.others_scroll, f32(n)*ROW_H)
-	row := Rect{list.x, list.y - app.others_scroll, list.w, ROW_H}
-	pick: ^Repo
-	for o in app.repos do if o != app.git && change_count(o) > 0 {
-		if hot(row) do fill(row, C_HOVER)
-		count := fmt.tprint(change_count(o))
-		cx := row.x + row.w - 16 - text_width(FONT_SMALL, count)
-		text(FONT_UI, base_name(o.path), row.x + 12, row.y, row.h, C_TEXT, cx - 8)
-		text(FONT_SMALL, count, cx, row.y, row.h, mark_color('M', C_DIM))
-		if clicked(row) do pick = o
-		row.y += ROW_H
-	}
-	scrollbar(list, &app.others_scroll, f32(n)*ROW_H)
-	if pick != nil do set_repo(pick)
 }
 
 graph_ui :: proc(r: Rect) {

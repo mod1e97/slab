@@ -75,7 +75,9 @@ app: struct {
 	all_loading:  bool,
 	search_all:   bool, // not just the current repository
 	op_running:   string,
-	git_scroll, log_scroll, search_scroll, others_scroll: f32,
+	git_scroll, log_scroll, search_scroll: f32,
+	git_list_h:   f32,
+	git_reveal:   bool, // scroll to the current repository in the list of changes
 	searching:    bool,
 	search_due:   time.Tick,
 	blame_due:    time.Tick,
@@ -151,7 +153,7 @@ set_root :: proc(path: string) {
 	app.uses, app.seen_tab = 0, nil
 	delete(app.root)
 	app.root = strings.clone(path)
-	app.tree_scroll, app.git_scroll, app.log_scroll, app.search_scroll, app.others_scroll = 0, 0, 0, 0, 0
+	app.tree_scroll, app.git_scroll, app.log_scroll, app.search_scroll = 0, 0, 0, 0
 	repos_scan()
 	session_load()
 	follow_tab()
@@ -368,7 +370,7 @@ app_tick :: proc() {
 		if app.git.last_fetch == {} || time.tick_diff(app.git.last_fetch, now) >= FETCH_EVERY {
 			if app.op_running == "" {
 				app.git.last_fetch = now
-				git_op("Fetch", {"fetch", "--quiet"})
+				git_op(app.git, "Fetch", {"fetch", "--quiet"})
 			}
 		}
 		if app.git.last_fetch != {} do wake_in(max(FETCH_EVERY - time.tick_diff(app.git.last_fetch, now), time.Second))
@@ -434,10 +436,11 @@ ask_discard :: proc(all: bool, path: string) {
 	if n == 0 do return
 	title := n == 1 ? fmt.tprintf("Discard the changes in “%s”?", base_name(len(trash) == 1 ? trash[0] : restore[3])) : fmt.tprintf("Discard the changes in %d files?", n)
 	detail := len(restore) == 3 ? "Untracked files are moved to the Trash." : len(trash) > 0 ? "Edits to tracked files are lost for good. Untracked files are moved to the Trash." : "This cannot be undone."
+	if app.multi do detail = fmt.tprintf("In %s. %s", base_name(app.git.path), detail)
 	if !confirm(title, detail, "Discard") || git_busy() do return
 	save_all()
 	for t in trash do if !move_to_trash(t) do notify(fmt.tprintf("Could not move %s to the Trash", base_name(t)))
-	if len(restore) > 3 do git_op("Discard", restore[:])
+	if len(restore) > 3 do git_op(app.git, "Discard", restore[:])
 	disk_changed(app.git.path)
 }
 
@@ -627,8 +630,8 @@ palette_accept :: proc() {
 			name := app.pal_items[app.pal_sel].label
 			remote := strings.has_prefix(name, "origin/")
 			save_all()
-			git_op("Switch", {"switch", remote ? name[7:] : name})
-		} else if s != "" do git_op("Create branch", {"switch", "-c", s})
+			git_op(app.git, "Switch", {"switch", remote ? name[7:] : name})
+		} else if s != "" do git_op(app.git, "Create branch", {"switch", "-c", s})
 	case .New_File, .New_Folder, .Rename:
 		if s == "" do return
 		dir := mode == .Rename ? dir_name(path) : path
@@ -757,16 +760,16 @@ commit_now :: proc() {
 		}
 		if c.x != ' ' && c.x != '?' do staged = true
 	}
-	if staged do git_op("Commit", {"commit", "-m", msg})
-	else do git_op("Commit", {"add", "-A"}, {"commit", "-m", msg}) // smart commit: nothing staged means everything
+	if staged do git_op(app.git, "Commit", {"commit", "-m", msg})
+	else do git_op(app.git, "Commit", {"add", "-A"}, {"commit", "-m", msg}) // smart commit: nothing staged means everything
 }
 
 sync_now :: proc() {
 	if app.git.status == nil do return
 	save_all()
-	if app.git.status.upstream == "" do git_op("Publish", {"push", "-u", "origin", "HEAD"})
-	else if app.git.status.behind > 0 do git_op("Sync", {"pull"}, {"push"})
-	else do git_op("Sync", {"push"})
+	if app.git.status.upstream == "" do git_op(app.git, "Publish", {"push", "-u", "origin", "HEAD"})
+	else if app.git.status.behind > 0 do git_op(app.git, "Sync", {"pull"}, {"push"})
+	else do git_op(app.git, "Sync", {"push"})
 }
 
 // --- keyboard

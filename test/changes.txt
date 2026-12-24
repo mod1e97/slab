@@ -1,0 +1,58 @@
+# the changes of all repositories in one list. Rows are 22 apart, from y=178:
+# shop-api, Changes, README.md, site, Changes, one.txt, two.txt
+view git
+wait
+expect-repo shop
+expect-counts shop=0 shop-api=1 site=2
+
+# stage one file of another repository, with the + on its row
+message for shop
+move -200 288
+click -37 288
+expect-repo site
+expect-message 
+wait
+sh test "$(git -C site diff --cached --name-only)" = one.txt
+sh test -z "$(git -C shop-api diff --cached --name-only)"
+
+# site now has: Staged Changes, one.txt, Changes, two.txt. Unstage, then open the diff of shop-api's file
+click -37 288
+wait
+sh test -z "$(git -C site diff --cached --name-only)"
+click -200 222
+wait
+expect-repo shop-api
+expect-tab README.md
+expect-diff 0:0* -1:1*
+
+# discard all of site, not of the others
+confirm yes
+click -65 266
+wait
+expect-repo site
+expect-counts shop=0 shop-api=1 site=0
+sh echo a > site/a.txt; echo b > shop/b.txt; git -C shop add b.txt
+wait
+
+# shop, Staged Changes, b.txt, shop-api, ...: fold shop, then its name makes it current
+click -326 178
+expect-repo site
+click -200 178
+expect-repo shop
+expect-message for shop
+# folded, so the second row is shop-api now, also after a restart
+click -200 200
+expect-repo shop-api
+restart
+view git
+wait
+click -200 178
+expect-repo shop
+click -200 200
+expect-repo shop-api
+
+# a commit takes only the current repository
+message only this
+commit
+wait
+expect-counts shop=1 shop-api=0 site=1

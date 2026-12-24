@@ -560,9 +560,10 @@ git_busy :: proc() -> bool { // one command at a time, and never drop one silent
 	return true
 }
 
-git_op :: proc(what: string, ops: ..[]string) {
-	if app.git.path == "" || git_busy() do return
-	j := job_make(.Op, app.git.path)
+git_op :: proc(r: ^Repo, what: string, ops: ..[]string) {
+	if r.path == "" || git_busy() do return
+	set_repo(r)
+	j := job_make(.Op, r.path)
 	a := virtual.arena_allocator(&j.arena)
 	for op in ops {
 		copy_ := make([]string, len(op) + 1, a)
@@ -815,6 +816,7 @@ Repo :: struct {
 	status, log:  ^Job,
 	stale, stale_log, running, log_running: bool,
 	log_limit:    int,
+	folded:       bool, // in the list of changes
 	draft:        string, // commit message, while another repository is current
 	used:         int, // higher is more recent, 0 is never
 	last_fetch:   time.Tick,
@@ -919,7 +921,8 @@ set_repo :: proc(r: ^Repo) {
 	r.used = app.uses
 	set_field(&app.commit, r.draft)
 	app.commit.anchor = app.commit.cursor
-	app.git_scroll, app.log_scroll = 0, 0
+	app.log_scroll = 0
+	app.git_reveal = true
 	job_free(app.files)
 	job_free(app.branches)
 	app.files, app.branches = nil, nil
@@ -1061,6 +1064,7 @@ session_save :: proc() {
 		fmt.sbprintf(&sb, "tab %d %d %d %s\n", i == app.active ? 1 : 0, t.buf.cursor, int(t.buf.scroll.y), t.buf.path)
 	}
 	for path in app.expanded do fmt.sbprintf(&sb, "open %s\n", path)
+	if app.multi do for r in app.repos do if r.folded do fmt.sbprintf(&sb, "fold %s\n", r.path)
 	if app.multi do for r in repos_by_use() do if r.used > 0 do fmt.sbprintf(&sb, "repo %s\n", r.path)
 	_ = os.write_entire_file(folder_session(), sb.buf[:])
 	_ = os.write_entire_file(session_path("last"), transmute([]u8)app.root)
@@ -1092,6 +1096,7 @@ session_load :: proc() {
 				r.used = used
 				used -= 1
 			}
+		case "fold": if r := repo_find(value); r != nil do r.folded = true
 		case "open": app.expanded[strings.clone(value)] = true
 		case "tab":
 			f := strings.split_n(value, " ", 4, context.temp_allocator)

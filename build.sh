@@ -3,7 +3,8 @@
 set -e
 cd "$(dirname "$0")"
 app=build/slab.app/Contents
-mkdir -p "$app/MacOS"
+mkdir -p "$app/MacOS" "$app/Resources"
+cp icon/slab.icns "$app/Resources/"
 flags="-o:speed -no-bounds-check"
 [ "$1" = debug ] && flags="-debug"
 # Odin gives every thread a 4 MB scratch arena by default; they grow when needed
@@ -13,6 +14,7 @@ cat > "$app/Info.plist" <<P
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>slab</string>
+<key>CFBundleIconFile</key><string>slab</string>
 <key>CFBundleIdentifier</key><string>local.slab</string>
 <key>CFBundleName</key><string>slab</string>
 <key>CFBundlePackageType</key><string>APPL</string>

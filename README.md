@@ -14,6 +14,7 @@ Needs [Odin](https://odin-lang.org) on the PATH, the Xcode command line tools, a
     ./install.sh                                    # build, copy to /Applications, add the slab command
     slab FOLDER                                     # or a file, or nothing for the last folder
     test/run.sh                                     # scripted tests on throwaway repositories
+    icon/make.sh                                    # redraw the icon after changing icon/icon.swift
     ./bench.sh FOLDER                               # startup time and memory
 
 ## Keys

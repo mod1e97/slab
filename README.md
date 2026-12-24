@@ -11,7 +11,8 @@ memory (44 MB of that is the window's two pixel buffers). The first launch after
 Needs [Odin](https://odin-lang.org) on the PATH, the Xcode command line tools, and JetBrains Mono.
 
     ./build.sh                                      # build/slab.app
-    build/slab.app/Contents/MacOS/slab FOLDER       # or: open -a "$PWD/build/slab.app" FOLDER
+    ./install.sh                                    # build, copy to /Applications, add the slab command
+    slab FOLDER                                     # or a file, or nothing for the last folder
     test/run.sh                                     # scripted tests on throwaway repositories
     ./bench.sh FOLDER                               # startup time and memory
 

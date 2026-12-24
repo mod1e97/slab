@@ -1,0 +1,872 @@
+package slab
+
+// Application state, commands and keyboard shortcuts.
+
+import "core:fmt"
+import "core:mem/virtual"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:time"
+import FS "core:sys/darwin/FSEvents"
+
+AUTOSAVE_DELAY :: time.Second
+FETCH_EVERY :: 3 * time.Minute
+
+Tab :: struct {
+	buf:     ^Buffer, // one of the two is set
+	diff:    ^Diff,
+	preview: bool, // replaced by the next file opened with a single click
+}
+View :: enum {Files, Search, Git}
+Focus :: enum {Editor, Find, Replace, Search, Commit, Palette}
+Palette :: enum {None, Files, Branches, New_File, New_Folder, Rename}
+Pal_Item :: struct {label, detail: string, score: int}
+Menu :: enum {None, Tree, Tab}
+Ask :: enum {None, Discard, Discard_All, Trash}
+
+app: struct {
+	root, repo:   string, // folder shown, and the repository it is in
+	state_dir:    string,
+	tabs:         [dynamic]Tab,
+	active:       int,
+	tab_scroll:   f32,
+	tab_reveal:   bool,
+	closed:       [dynamic]string,
+	view:         View,
+	side_w:       f32,
+	side_hidden:  bool,
+	focus:        Focus,
+	caret:        Rect, // of the focused text, for input methods
+	saved_zoom:   f32,
+
+	find, replace, search, commit, pal: Buffer, // text fields
+	find_open:    bool,
+	match_case:   bool,
+	pal_mode:     Palette,
+	pal_path:     string, // folder or file the prompt is about
+	pal_items:    [dynamic]Pal_Item,
+	pal_sel:      int,
+	pal_scroll:   f32,
+	pal_dirty:    bool,
+
+	expanded:     map[string]bool,
+	tree:         [dynamic]Tree_Row,
+	tree_arena:   virtual.Arena,
+	tree_scroll:  f32,
+	tree_reveal:  bool,
+
+	status, log, files, branches, results, blame: ^Job,
+	status_running, status_again, log_running, log_again: bool,
+	log_limit:    int,
+	op_running:   string,
+	git_scroll, log_scroll, search_scroll: f32,
+	searching:    bool,
+	search_due:   time.Tick,
+	blame_due:    time.Tick,
+	blame_key:    [2]int, // buffer address and line the blame is for
+	last_fetch:   time.Tick,
+	stream:       FS.EventStreamRef,
+	disk_files, disk_git: bool,
+
+	drag:         rawptr, // what the mouse holds: a scroll value, a buffer, or the sidebar edge
+	drag_from:    f32,
+	menu:         Menu,
+	ask:          Ask,
+	target:       string, // path the menu or question is about
+	notice:       string,
+	notice_until: time.Tick,
+}
+
+test_clipboard: string
+
+app_init :: proc(target: string) {
+	app.state_dir = strings.concatenate({os.get_env("HOME", context.temp_allocator), "/Library/Application Support/slab"})
+	if d := os.get_env("SLAB_STATE", context.temp_allocator); d != "" do app.state_dir = strings.clone(d)
+	app.side_w = 340
+	app.log_limit = 200
+	for f in ([]^Buffer{&app.find, &app.replace, &app.search, &app.commit, &app.pal}) {
+		buffer_init(f)
+		f.single = f != &app.commit
+	}
+	_ = virtual.arena_init_growing(&app.tree_arena, 256*1024)
+
+	path := ""
+	if target != "" do path = real_path(target)
+	else if last, err := os.read_entire_file(session_path("last"), context.temp_allocator); err == nil do path = string(last)
+	file := ""
+	if path != "" && !os.is_dir(path) {
+		file = path
+		path = find_repo(path)
+	}
+	if path != "" && os.is_dir(path) do set_root(path)
+	if file != "" do open_file(file)
+	gfx.code_size = app.saved_zoom == 0 ? 15 : app.saved_zoom
+}
+
+real_path :: proc(path: string) -> string {
+	c := posix.realpath(strings.clone_to_cstring(path, context.temp_allocator))
+	if c == nil do return path
+	defer posix.free(rawptr(c))
+	return strings.clone(string(c), context.temp_allocator)
+}
+
+find_repo :: proc(path: string) -> string { // the closest folder with a .git
+	for dir := path; dir != ""; dir = dir_name(dir) {
+		if os.exists(strings.concatenate({dir, "/.git"}, context.temp_allocator)) do return dir
+	}
+	return ""
+}
+
+set_root :: proc(path: string) {
+	path := real_path(path)
+	if app.root != "" do session_save()
+	for len(app.tabs) > 0 do if !close_tab(0, remember = false) do return
+	for k in app.expanded do delete(k)
+	clear(&app.expanded)
+	for j in ([]^^Job{&app.status, &app.log, &app.files, &app.branches, &app.results, &app.blame}) {
+		job_free(j^)
+		j^ = nil
+	}
+	app.status_running, app.log_running = false, false
+	repo := find_repo(path)
+	delete(app.root)
+	delete(app.repo)
+	app.root, app.repo = strings.clone(path), strings.clone(repo)
+	app.tree_scroll, app.git_scroll, app.log_scroll, app.search_scroll = 0, 0, 0, 0
+	session_load()
+	tree_build()
+	refresh_git()
+	watch_start()
+	win.redraw = true
+}
+
+open_path :: proc(path: string) {
+	if os.is_dir(path) do set_root(path)
+	else do open_file(path)
+}
+
+active_buffer :: proc() -> ^Buffer {
+	return app.active < len(app.tabs) ? app.tabs[app.active].buf : nil
+}
+
+open_file :: proc(path: string, preview := false) -> ^Buffer {
+	app.focus = .Editor
+	app.tab_reveal = true
+	for t, i in app.tabs do if t.buf != nil && t.buf.path == path {
+		app.active = i
+		if !preview do app.tabs[i].preview = false
+		return t.buf
+	}
+	b := buffer_open(path)
+	if b == nil {
+		notify(fmt.tprintf("Could not open %s", path))
+		return nil
+	}
+	add_tab({buf = b, preview = preview})
+	return b
+}
+
+add_tab :: proc(t: Tab) {
+	app.focus = .Editor
+	app.tab_reveal = true
+	if t.preview do for old, i in app.tabs do if old.preview && !(old.buf != nil && old.buf.dirty) {
+		tab_free(old)
+		app.tabs[i] = t
+		app.active = i
+		return
+	}
+	at := min(app.active + 1, len(app.tabs))
+	inject_at(&app.tabs, at, t)
+	app.active = at
+}
+
+tab_free :: proc(t: Tab) {
+	if t.buf != nil do buffer_free(t.buf)
+	if t.diff != nil do diff_free(t.diff)
+	app.drag = nil
+	app.blame_key = {}
+}
+
+close_tab :: proc(i: int, remember := true) -> bool {
+	if i >= len(app.tabs) do return true
+	t := app.tabs[i]
+	if t.buf != nil && t.buf.dirty {
+		buffer_save(t.buf)
+		if t.buf.dirty { // changed on disk or not writable: the banner explains
+			app.active = i
+			win.redraw = true
+			return false
+		}
+	}
+	if t.buf != nil && remember do append(&app.closed, strings.clone(t.buf.path))
+	tab_free(t)
+	ordered_remove(&app.tabs, i)
+	if app.active > i || app.active >= len(app.tabs) do app.active = max(app.active - 1, 0)
+	app.focus = .Editor
+	app.tab_reveal = true
+	return true
+}
+
+open_diff :: proc(rel, old, label, left, right: string, preview := true) {
+	key := fmt.tprintf("%s|%s|%s", left, right, rel)
+	for t, i in app.tabs do if t.diff != nil && t.diff.key == key {
+		app.active = i
+		app.tab_reveal = true
+		app.focus = .Editor
+		return
+	}
+	d := new(Diff)
+	d.path = strings.concatenate({app.repo, "/", rel})
+	d.label = strings.clone(label)
+	d.key = strings.clone(key)
+	d.lang = lang_from_path(rel)
+	d.args = {strings.clone(left), strings.clone(right)}
+	add_tab({diff = d, preview = preview})
+	load_diff(d)
+}
+
+open_change :: proc(c: Change, staged: bool) {
+	old := c.old != "" ? c.old : c.path
+	if is_conflict(c) {
+		open_file(strings.concatenate({app.repo, "/", c.path}, context.temp_allocator))
+	} else if staged {
+		open_diff(c.path, old, "Index", c.x == 'A' ? "-" : fmt.tprintf("HEAD:%s", old), c.x == 'D' ? "-" : fmt.tprintf(":%s", c.path))
+	} else {
+		open_diff(c.path, old, "Working Tree", c.x == '?' ? "-" : fmt.tprintf(":%s", c.path), c.y == 'D' ? "-" : "")
+	}
+}
+
+open_commit_file :: proc(c: ^Commit, f: Change) {
+	old := f.old != "" ? f.old : f.path
+	open_diff(f.path, old, short_hash(c.hash), f.x == 'A' ? "-" : fmt.tprintf("%s^:%s", c.hash, old), f.x == 'D' ? "-" : fmt.tprintf("%s:%s", c.hash, f.path))
+}
+
+go_to :: proc(b: ^Buffer, line, col, length: int) {
+	l := clamp(line, 0, len(b.lines) - 1)
+	b.anchor = snap(b, min(b.lines[l] + col, line_end(b, l)))
+	b.cursor = snap(b, b.anchor + length)
+	b.goal = -1
+	b.reveal = true
+}
+
+notify :: proc(s: string) {
+	delete(app.notice)
+	app.notice = strings.clone(s)
+	app.notice_until = time.tick_add(time.tick_now(), 8 * time.Second)
+	wake_in(8 * time.Second)
+	win.redraw = true
+}
+
+save_all :: proc() {
+	for t in app.tabs do if t.buf != nil && t.buf.dirty && !t.buf.conflict do buffer_save(t.buf)
+}
+
+on_activate :: proc() {
+	app.disk_files, app.disk_git = true, true
+}
+
+// Runs once per loop turn, after events and before drawing.
+app_tick :: proc() {
+	// finished jobs
+	done: [dynamic]^Job
+	done.allocator = context.temp_allocator
+	sync.lock(&jobs.mutex)
+	append(&done, ..jobs.done[:])
+	clear(&jobs.done)
+	sync.unlock(&jobs.mutex)
+	for j in done do job_finished(j)
+
+	if app.disk_files || app.disk_git {
+		if app.disk_files {
+			for t in app.tabs do if t.buf != nil do buffer_reload(t.buf)
+			tree_build()
+			job_free(app.files)
+			app.files = nil
+			if app.pal_mode == .Files do load_files()
+		}
+		refresh_git(app.disk_git)
+		app.disk_files, app.disk_git = false, false
+		win.redraw = true
+	}
+
+	now := time.tick_now()
+	due :: proc(at, now: time.Tick) -> bool {return at != {} && time.tick_diff(at, now) >= 0}
+
+	// autosave a second after the last edit of each buffer
+	for t in app.tabs do if b := t.buf; b != nil && b.dirty && !b.conflict {
+		left := AUTOSAVE_DELAY - time.tick_diff(b.last_edit, now)
+		if left <= 0 {
+			buffer_save(b)
+			win.redraw = true
+			if win.headless do app.disk_files = true
+		} else do wake_in(left)
+	}
+	if due(app.search_due, now) do start_search()
+	else if app.search_due != {} do wake_in(time.tick_diff(now, app.search_due))
+
+	if app.notice != "" {
+		if due(app.notice_until, now) {
+			delete(app.notice)
+			app.notice = ""
+			win.redraw = true
+		} else do wake_in(time.tick_diff(now, app.notice_until))
+	}
+
+	// blame the line the cursor rests on
+	if b := active_buffer(); b != nil && app.repo != "" && !b.dirty && !b.binary {
+		key := [2]int{int(uintptr(b)), line_at(b, b.cursor) + 1}
+		if key != app.blame_key {
+			app.blame_key = key
+			app.blame_due = time.tick_add(now, 300 * time.Millisecond)
+			job_free(app.blame)
+			app.blame = nil
+			wake_in(300 * time.Millisecond)
+		} else if due(app.blame_due, now) {
+			app.blame_due = {}
+			m := mark_of(b.path)
+			if m != 'U' && m != '!' && strings.has_prefix(b.path, app.repo) {
+				j := job_make(.Blame)
+				j.n = key[1]
+				j.text = strings.clone(b.path, virtual.arena_allocator(&j.arena))
+				job_start(j)
+			}
+		} else if app.blame_due != {} do wake_in(time.tick_diff(now, app.blame_due))
+	} else if b != nil && b.dirty {
+		app.blame_key = {}
+		job_free(app.blame)
+		app.blame = nil
+	}
+
+	if app.status != nil && app.status.upstream != "" && !win.headless {
+		if app.last_fetch == {} || time.tick_diff(app.last_fetch, now) >= FETCH_EVERY {
+			if app.op_running == "" {
+				app.last_fetch = now
+				git_op("Fetch", {"fetch", "--quiet"})
+			}
+		}
+		if app.last_fetch != {} do wake_in(max(FETCH_EVERY - time.tick_diff(app.last_fetch, now), time.Second))
+	}
+
+	// native menus and questions run their own event loop, so they wait until the frame is done
+	menu, ask := app.menu, app.ask
+	app.menu, app.ask = .None, .None
+	switch menu {
+	case .None:
+	case .Tree: tree_menu(app.target)
+	case .Tab:
+		switch popup_menu({"Close", "Close Others", "Close All", "", "Reveal in Finder"}) {
+		case 0: close_tab(app.active)
+		case 1:
+			for i := len(app.tabs) - 1; i >= 0; i -= 1 do if i != app.active do close_tab(i)
+		case 2:
+			for i := len(app.tabs) - 1; i >= 0; i -= 1 do close_tab(i)
+		case 4: if b := active_buffer(); b != nil do reveal_in_finder(b.path)
+		}
+		win.redraw = true
+	}
+	switch ask {
+	case .None:
+	case .Trash: ask_trash(app.target)
+	case .Discard, .Discard_All: ask_discard(ask == .Discard_All, app.target)
+	}
+}
+
+ask_trash :: proc(path: string) {
+	win.redraw = true
+	if !confirm(fmt.tprintf("Move “%s” to the Trash?", base_name(path)), "You can restore it from the Trash.", "Move to Trash") do return
+	if !move_to_trash(path) {
+		notify(fmt.tprintf("Could not move %s to the Trash", base_name(path)))
+		return
+	}
+	for i := len(app.tabs) - 1; i >= 0; i -= 1 {
+		if b := app.tabs[i].buf; b != nil && (b.path == path || strings.has_prefix(b.path, strings.concatenate({path, "/"}, context.temp_allocator))) {
+			b.dirty = false
+			close_tab(i, remember = false)
+		}
+	}
+	app.disk_files = true
+}
+
+ask_discard :: proc(all: bool, path: string) {
+	win.redraw = true
+	if app.status == nil do return
+	restore := make([dynamic]string, context.temp_allocator)
+	trash := make([dynamic]string, context.temp_allocator)
+	append(&restore, "restore", "--worktree", "--")
+	for c in app.status.changes do if (all || c.path == path) && !is_conflict(c) {
+		if c.x == '?' do append(&trash, strings.concatenate({app.repo, "/", c.path}, context.temp_allocator))
+		else if c.y != ' ' do append(&restore, strings.clone(c.path, context.temp_allocator))
+	}
+	n := len(trash) + len(restore) - 3
+	if n == 0 do return
+	title := n == 1 ? fmt.tprintf("Discard the changes in “%s”?", base_name(len(trash) == 1 ? trash[0] : restore[3])) : fmt.tprintf("Discard the changes in %d files?", n)
+	detail := len(restore) == 3 ? "Untracked files are moved to the Trash." : len(trash) > 0 ? "Edits to tracked files are lost for good. Untracked files are moved to the Trash." : "This cannot be undone."
+	if !confirm(title, detail, "Discard") || git_busy() do return
+	save_all()
+	for t in trash do if !move_to_trash(t) do notify(fmt.tprintf("Could not move %s to the Trash", base_name(t)))
+	if len(restore) > 3 do git_op("Discard", restore[:])
+	app.disk_files = true
+}
+
+reveal_in_finder :: proc(path: string) {
+	run("/", {"/usr/bin/open", "-R", path}, env = nil)
+}
+
+tree_menu :: proc(path: string) {
+	win.redraw = true
+	is_root := path == app.root
+	folder := os.is_dir(path) ? path : dir_name(path)
+	items := []string{"New File…", "New Folder…", "", "Reveal in Finder", "Copy Path", "Copy Relative Path", "", "Rename…", "Move to Trash"}
+	switch popup_menu(is_root ? items[:5] : items) {
+	case 0: open_palette(.New_File, folder)
+	case 1: open_palette(.New_Folder, folder)
+	case 3: reveal_in_finder(path)
+	case 4: clipboard_set(path)
+	case 5: clipboard_set(path[len(app.root) + 1:])
+	case 7: open_palette(.Rename, path)
+	case 8: ask_trash(path)
+	}
+}
+
+// Saves everything. Returns false when the user wants to stay.
+app_shutdown :: proc() -> bool {
+	save_all()
+	for t in app.tabs do if b := t.buf; b != nil && b.dirty {
+		if !confirm(fmt.tprintf("“%s” is not saved", base_name(b.path)), b.conflict ? "It also changed on disk. Overwrite it with your version?" : "The file could not be written. Quit and lose the edits?", b.conflict ? "Overwrite" : "Quit") do return false
+		if b.conflict do buffer_save(b, force = true)
+	}
+	if app.root != "" do session_save()
+	_ = os.write_entire_file(session_path("size"), transmute([]u8)fmt.tprintf("%d %d", int(gfx.size.x), int(gfx.size.y)))
+	return true
+}
+
+// --- palette
+
+load_files :: proc() {
+	if app.root == "" do return
+	j := job_make(.Files)
+	j.repo = strings.clone(app.root, virtual.arena_allocator(&j.arena))
+	job_start(j)
+}
+
+open_palette :: proc(mode: Palette, path := "", initial := "") {
+	app.pal_mode = mode
+	app.focus = .Palette
+	app.pal_sel, app.pal_scroll = 0, 0
+	app.pal_dirty = true
+	delete(app.pal_path)
+	app.pal_path = strings.clone(path)
+	set_field(&app.pal, initial)
+	#partial switch mode {
+	case .Files:
+		app.pal.anchor = app.pal.cursor
+		if app.files == nil do load_files()
+	case .Branches: job_start(job_make(.Branches))
+	case .Rename:
+		name := base_name(path)
+		set_field(&app.pal, name)
+		if dot := strings.last_index_byte(name, '.'); dot > 0 do app.pal.cursor = dot // select the name, not the extension
+	}
+}
+
+close_palette :: proc() {
+	app.pal_mode = .None
+	app.focus = .Editor
+}
+
+// Subsequence match. Higher is better, -1 is no match. needle is lowercase.
+fuzzy :: proc(needle, path: string) -> int {
+	name := strings.last_index_byte(path, '/') + 1
+	try :: proc(needle, s: string) -> int {
+		score, k, run := 0, 0, 0
+		for i in 0 ..< len(s) {
+			if k == len(needle) do break
+			if lower(s[i]) != needle[k] {
+				run = 0
+				continue
+			}
+			run += 1
+			score += 4 + run*4
+			if i == 0 || strings.contains_rune("/_-. ", rune(s[i - 1])) || s[i] <= 'Z' && s[i] >= 'A' && s[i - 1] >= 'a' do score += 12
+			k += 1
+		}
+		return k == len(needle) ? score : -1
+	}
+	score := try(needle, path[name:])
+	if score >= 0 do return score + 1000 - (len(path) - name)
+	score = try(needle, path)
+	return score < 0 ? -1 : score*2 + 200 - min(len(path), 190)
+}
+
+palette_update :: proc() {
+	app.pal_dirty = false
+	clear(&app.pal_items)
+	list := app.pal_mode == .Files ? app.files : app.pal_mode == .Branches ? app.branches : nil
+	if list == nil do return
+	needle, _ := strings.remove_all(strings.to_lower(string(app.pal.text[:]), context.temp_allocator), " ", context.temp_allocator)
+	if strings.has_prefix(needle, ":") do return
+	if app.pal_mode == .Files && needle == "" { // open tabs first
+		for t in app.tabs do if t.buf != nil && strings.has_prefix(t.buf.path, app.root) {
+			p := t.buf.path[len(app.root) + 1:]
+			append(&app.pal_items, Pal_Item{label = p, score = 2000})
+		}
+	}
+	for f in list.files {
+		score := needle == "" ? 0 : fuzzy(needle, f)
+		if score >= 0 do append(&app.pal_items, Pal_Item{label = f, score = score})
+	}
+	if needle != "" do slice.stable_sort_by(app.pal_items[:], proc(a, b: Pal_Item) -> bool {return a.score > b.score})
+	if len(app.pal_items) > 200 do resize(&app.pal_items, 200)
+	app.pal_sel = clamp(app.pal_sel, 0, max(len(app.pal_items) - 1, 0))
+}
+
+palette_accept :: proc() {
+	if app.pal_dirty do palette_update()
+	s := strings.trim_space(strings.clone(string(app.pal.text[:]), context.temp_allocator))
+	mode := app.pal_mode
+	path := strings.clone(app.pal_path, context.temp_allocator)
+	close_palette()
+	switch mode {
+	case .None:
+	case .Files:
+		if strings.has_prefix(s, ":") {
+			if b := active_buffer(); b != nil do go_to(b, parse_uint(s[1:]) - 1, 0, 0)
+		} else if app.pal_sel < len(app.pal_items) {
+			open_file(strings.concatenate({app.root, "/", app.pal_items[app.pal_sel].label}, context.temp_allocator))
+		}
+	case .Branches:
+		if app.pal_sel < len(app.pal_items) {
+			name := app.pal_items[app.pal_sel].label
+			remote := strings.has_prefix(name, "origin/")
+			save_all()
+			git_op("Switch", {"switch", remote ? name[7:] : name})
+		} else if s != "" do git_op("Create branch", {"switch", "-c", s})
+	case .New_File, .New_Folder, .Rename:
+		if s == "" do return
+		dir := mode == .Rename ? dir_name(path) : path
+		to := strings.concatenate({dir, "/", s}, context.temp_allocator)
+		if to == path do return
+		// A case-only rename finds the file itself, which is fine.
+		if os.exists(to) && !(mode == .Rename && strings.equal_fold(to, path)) {
+			notify(fmt.tprintf("%s already exists", s))
+			return
+		}
+		os.make_directory_all(dir_name(to))
+		#partial switch mode {
+		case .New_Folder: os.make_directory_all(to)
+		case .New_File:
+			if os.write_entire_file(to, []u8{}) != nil {
+				notify(fmt.tprintf("Could not create %s", s))
+				return
+			}
+			open_file(to)
+		case .Rename:
+			save_all()
+			if os.rename(path, to) != nil {
+				notify(fmt.tprintf("Could not rename %s", base_name(path)))
+				return
+			}
+			under := strings.concatenate({path, "/"}, context.temp_allocator)
+			for t in app.tabs do if b := t.buf; b != nil && (b.path == path || strings.has_prefix(b.path, under)) {
+				moved := strings.concatenate({to, b.path[len(path):]})
+				delete(b.path)
+				b.path = moved
+			}
+		}
+		tree_build()
+		tree_reveal(to)
+		app.disk_files = true
+	}
+}
+
+// --- find
+
+find_step :: proc(dir: int) {
+	b := active_buffer()
+	needle := string(app.find.text[:])
+	if b == nil || needle == "" do return
+	if !app.match_case do needle = strings.to_lower(needle, context.temp_allocator)
+	lo, hi := selection(b)
+	at := -1
+	if dir > 0 {
+		at = find_next(b.text[:], needle, hi, app.match_case)
+		if at < 0 do at = find_next(b.text[:], needle, 0, app.match_case)
+	} else {
+		last := -1
+		for i := find_next(b.text[:], needle, 0, app.match_case); i >= 0; i = find_next(b.text[:], needle, i + len(needle), app.match_case) {
+			if i < lo do at = i
+			last = i
+		}
+		if at < 0 do at = last
+	}
+	if at < 0 do return
+	b.anchor, b.cursor = at, at + len(needle)
+	b.reveal = true
+}
+
+find_live :: proc() { // while typing: stay on the current match when it still fits
+	if b := active_buffer(); b != nil {
+		b.cursor, _ = selection(b)
+		b.anchor = b.cursor
+		find_step(1)
+	}
+}
+
+replace_one :: proc(all: bool) {
+	b := active_buffer()
+	needle := string(app.find.text[:])
+	if b == nil || b.binary || needle == "" do return
+	if !app.match_case do needle = strings.to_lower(needle, context.temp_allocator)
+	with := string(app.replace.text[:])
+	if !all {
+		lo, hi := selection(b)
+		if hi - lo == len(needle) && find_next(b.text[:hi], needle, lo, app.match_case) == lo {
+			b.group += 1
+			edit(b, lo, hi, with)
+			b.group += 1
+		}
+		find_step(1)
+		return
+	}
+	// one edit covering the first to the last match
+	sb := strings.builder_make(context.temp_allocator)
+	first, end, n := -1, 0, 0
+	for at := find_next(b.text[:], needle, 0, app.match_case); at >= 0; at = find_next(b.text[:], needle, end, app.match_case) {
+		if first < 0 do first = at
+		else do strings.write_string(&sb, string(b.text[end:at]))
+		strings.write_string(&sb, with)
+		end = at + len(needle)
+		n += 1
+	}
+	if n == 0 do return
+	b.group += 1
+	edit(b, first, end, strings.to_string(sb))
+	b.group += 1
+	notify(fmt.tprintf("Replaced %d occurrence%s", n, n == 1 ? "" : "s"))
+}
+
+// --- git commands
+
+commit_now :: proc() {
+	msg := strings.trim_space(string(app.commit.text[:]))
+	if app.status == nil || len(app.status.changes) == 0 do return
+	if msg == "" {
+		notify("Write a commit message first")
+		app.focus = .Commit
+		return
+	}
+	save_all()
+	staged := false
+	for c in app.status.changes {
+		if is_conflict(c) {
+			notify("Resolve the conflicts and stage them first")
+			return
+		}
+		if c.x != ' ' && c.x != '?' do staged = true
+	}
+	if staged do git_op("Commit", {"commit", "-m", msg})
+	else do git_op("Commit", {"add", "-A"}, {"commit", "-m", msg}) // smart commit: nothing staged means everything
+}
+
+sync_now :: proc() {
+	if app.status == nil do return
+	save_all()
+	if app.status.upstream == "" do git_op("Publish", {"push", "-u", "origin", "HEAD"})
+	else if app.status.behind > 0 do git_op("Sync", {"pull"}, {"push"})
+	else do git_op("Sync", {"push"})
+}
+
+// --- keyboard
+
+focused :: proc() -> ^Buffer {
+	switch app.focus {
+	case .Editor:
+	case .Find: return &app.find
+	case .Replace: return &app.replace
+	case .Search: return &app.search
+	case .Commit: return &app.commit
+	case .Palette: return &app.pal
+	}
+	return active_buffer()
+}
+
+field_changed :: proc() {
+	#partial switch app.focus {
+	case .Find: find_live()
+	case .Search:
+		app.search_due = time.tick_add(time.tick_now(), 120 * time.Millisecond)
+		wake_in(120 * time.Millisecond)
+	case .Palette:
+		app.pal_dirty = true
+		app.pal_sel, app.pal_scroll = 0, 0
+	case .Editor: if app.active < len(app.tabs) do app.tabs[app.active].preview = false
+	}
+}
+
+insert_text :: proc(s: string) {
+	b := focused()
+	if b == nil || s == "" do return
+	buffer_insert(b, s)
+	field_changed()
+}
+
+selected_text :: proc() -> string { // one line of it, to seed a search
+	b := active_buffer()
+	if b == nil do return ""
+	lo, hi := selection(b)
+	s := string(b.text[lo:hi])
+	return strings.contains(s, "\n") ? "" : strings.clone(s, context.temp_allocator)
+}
+
+show_view :: proc(v: View) {
+	app.view = v
+	app.side_hidden = false
+}
+
+zoom :: proc(size: f32) {
+	size := clamp(size, 8, 40)
+	for t in app.tabs { // keep the same line on top
+		if t.buf != nil do t.buf.scroll *= size/gfx.code_size
+		if t.diff != nil do t.diff.scroll *= size/gfx.code_size
+	}
+	gfx_set_fonts(gfx.scale, size)
+}
+
+handle_key :: proc(k: Key) -> bool {
+	cmd, shift, ctrl, alt := .Cmd in k.mods, .Shift in k.mods, .Ctrl in k.mods, .Alt in k.mods
+	b := active_buffer()
+
+	if k.code == KEY_ESCAPE {
+		if app.notice != "" do app.notice_until = time.tick_now()
+		if app.pal_mode != .None do close_palette()
+		else if app.focus != .Editor {
+			if app.focus == .Find || app.focus == .Replace do app.find_open = false
+			app.focus = .Editor
+		} else if app.find_open do app.find_open = false
+		else if b != nil do b.anchor = b.cursor
+		return true
+	}
+	if ctrl && k.code == KEY_TAB {
+		if n := len(app.tabs); n > 0 do app.active = (app.active + (shift ? n - 1 : 1)) % n
+		app.focus = .Editor
+		app.tab_reveal = true
+		return true
+	}
+	if ctrl && !cmd do switch k.r {
+	case 'g':
+		if shift do show_view(.Git)
+		else do open_palette(.Files, initial = ":")
+		return true
+	}
+	if cmd && !ctrl do switch k.r {
+	case 'p': open_palette(.Files); return true
+	case 'o':
+		if p := choose_folder(); p != "" do open_path(p)
+		return true
+	case 'n': if app.root != "" do open_palette(.New_File, app.root); return true
+	case 's':
+		if b != nil do buffer_save(b)
+		if b != nil && win.headless do app.disk_files = true
+		return true
+	case 'w':
+		if len(app.tabs) > 0 do close_tab(app.active)
+		else do win.quit = true
+		return true
+	case 't':
+		if !shift do break
+		for len(app.closed) > 0 {
+			p := pop(&app.closed)
+			defer delete(p)
+			if os.is_file(p) {
+				open_file(p)
+				break
+			}
+		}
+		return true
+	case 'b':
+		if shift do break
+		app.side_hidden = !app.side_hidden
+		return true
+	case 'e': if shift {show_view(.Files); return true}
+	case 'f':
+		if shift {
+			show_view(.Search)
+			if s := selected_text(); s != "" {
+				set_field(&app.search, s)
+				start_search()
+			}
+			app.search.anchor, app.search.cursor = 0, len(app.search.text)
+			app.focus = .Search
+			return true
+		}
+		if b == nil do return true
+		if s := selected_text(); s != "" && app.focus == .Editor do set_field(&app.find, s)
+		app.find.anchor, app.find.cursor = 0, len(app.find.text)
+		app.find_open = true
+		app.focus = .Find
+		return true
+	case 'g': find_step(shift ? -1 : 1); return true
+	case '=', '+': zoom(gfx.code_size + 1); return true
+	case '-': zoom(gfx.code_size - 1); return true
+	case '0': zoom(15); return true
+	case '1' ..= '9':
+		i := int(k.r - '1')
+		if k.r == '9' do i = len(app.tabs) - 1
+		if i >= 0 && i < len(app.tabs) do app.active = i
+		app.focus = .Editor
+		app.tab_reveal = true
+		return true
+	}
+
+	#partial switch app.focus {
+	case .Palette:
+		switch k.code {
+		case KEY_RETURN, KEY_ENTER: palette_accept(); return true
+		case KEY_UP: app.pal_sel = max(app.pal_sel - 1, 0); return true
+		case KEY_DOWN: app.pal_sel = min(app.pal_sel + 1, max(len(app.pal_items) - 1, 0)); return true
+		case KEY_TAB: return true
+		}
+	case .Find, .Replace:
+		switch k.code {
+		case KEY_RETURN, KEY_ENTER:
+			if app.focus == .Find do find_step(shift ? -1 : 1)
+			else do replace_one(cmd || alt)
+			return true
+		case KEY_TAB: app.focus = app.focus == .Find ? .Replace : .Find; return true
+		}
+	case .Search:
+		switch k.code {
+		case KEY_RETURN, KEY_ENTER: start_search(); return true
+		case KEY_TAB: return true
+		}
+	case .Commit:
+		switch k.code {
+		case KEY_RETURN, KEY_ENTER: if cmd {commit_now(); return true}
+		case KEY_TAB: return true
+		}
+	case .Editor:
+		if app.active < len(app.tabs) && app.tabs[app.active].diff != nil {
+			d := app.tabs[app.active].diff
+			page := gfx.size.y - 160
+			switch k.code {
+			case KEY_DOWN: d.scroll.y += gfx.line_h
+			case KEY_UP: d.scroll.y -= gfx.line_h
+			case KEY_PAGE_DOWN: d.scroll.y += page
+			case KEY_PAGE_UP: d.scroll.y -= page
+			}
+			return false
+		}
+	}
+
+	f := focused()
+	if f == nil do return false
+	changed := len(f.edits)
+	at := f.edit_at
+	size := len(f.text)
+	used := buffer_key(f, k, max(int((gfx.size.y - 120)/gfx.line_h) - 2, 1))
+	if used && (len(f.edits) != changed || f.edit_at != at || len(f.text) != size) do field_changed()
+	return used
+}

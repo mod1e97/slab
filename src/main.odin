@@ -1,0 +1,498 @@
+package slab
+
+// Window, event loop and the few Objective-C callbacks AppKit insists on.
+// The loop sleeps in nextEvent and only draws when something changed.
+
+import "base:intrinsics"
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import CG "core:sys/darwin/CoreGraphics"
+import ObjC "core:sys/darwin/ObjectiveC"
+import NS "vendor:darwin/AppKit"
+import CA "vendor:darwin/QuartzCore"
+
+Mod :: enum u8 {Shift, Ctrl, Alt, Cmd}
+Mods :: bit_set[Mod; u8]
+Key :: struct {
+	code: u16,  // hardware key, for keys without a character
+	r:    rune, // lowercase character, shift applied (so Cmd+/ works on layouts where / is shifted)
+	mods: Mods,
+}
+KEY_RETURN :: 36
+KEY_TAB :: 48
+KEY_BACKSPACE :: 51
+KEY_ESCAPE :: 53
+KEY_ENTER :: 76
+KEY_HOME :: 115
+KEY_PAGE_UP :: 116
+KEY_DELETE :: 117
+KEY_END :: 119
+KEY_PAGE_DOWN :: 121
+KEY_LEFT :: 123
+KEY_RIGHT :: 124
+KEY_DOWN :: 125
+KEY_UP :: 126
+
+input: struct {
+	mouse:          [2]f32,
+	scroll:         [2]f32,
+	down:           bool,
+	pressed:        bool,
+	released:       bool,
+	right_pressed:  bool,
+	middle_pressed: bool,
+	clicks:         int,
+	mods:           Mods,
+}
+
+win: struct {
+	app:       ^NS.Application,
+	window:    ^NS.Window,
+	view:      ^NS.View,
+	ctx:       runtime.Context,
+	redraw:    bool,
+	quit:      bool,
+	wake_at:   time.Tick, // next time the loop must run without input; zero is never
+	marked:    string,    // uncommitted input method text
+	cursor:    enum {Arrow, IBeam, Resize},
+	menu_pick: int,
+	headless:  bool,
+	wake_pending: bool,
+	drag_window: bool, // asked for by a click on the title bar
+	open_dialog: bool,
+	tip:       string,
+}
+
+fatal :: proc(msg: string) -> ! {
+	fmt.eprintln("slab:", msg)
+	os.exit(1)
+}
+
+// Runs the loop again no later than d from now.
+wake_in :: proc(d: time.Duration) {
+	t := time.tick_add(time.tick_now(), d)
+	if win.wake_at == {} || time.tick_diff(t, win.wake_at) > 0 do win.wake_at = t
+}
+
+// Safe from any thread.
+wake_main :: proc() {
+	if win.app == nil || sync.atomic_exchange(&win.wake_pending, true) do return
+	NS.scoped_autoreleasepool()
+	ev := NS.Event.otherEventWithType(.ApplicationDefined, {}, {}, 0, 0, nil, 0, 0, 0)
+	win.app->postEvent(ev, false)
+}
+
+// Builds the quads for the current state. Mouse edges are consumed by the first build.
+frame_build :: proc() {
+	for attempt in 0 ..< 2 {
+		gfx_begin()
+		win.cursor = .Arrow
+		ui()
+		input.pressed, input.released, input.right_pressed, input.middle_pressed = false, false, false, false
+		input.scroll = {}
+		if !gfx.atlas_full do break
+		atlas_reset()
+	}
+}
+
+fit_window :: proc() {
+	b := win.view->bounds()
+	scale := f32(win.window->backingScaleFactor())
+	gfx.size = {f32(b.size.width), f32(b.size.height)}
+	if scale != gfx.scale do gfx_set_fonts(scale, gfx.code_size)
+	gfx.layer->setContentsScale(CG.Float(scale))
+}
+
+mods_from :: proc(f: NS.EventModifierFlags) -> (m: Mods) {
+	if .Shift in f do m += {.Shift}
+	if .Control in f do m += {.Ctrl}
+	if .Option in f do m += {.Alt}
+	if .Command in f do m += {.Cmd}
+	return
+}
+
+handle_event :: proc(ev: ^NS.Event) {
+	mouse_pos :: proc(ev: ^NS.Event) -> [2]f32 {
+		p := ev->locationInWindow()
+		return {f32(p.x), gfx.size.y - f32(p.y)}
+	}
+	input.mods = mods_from(ev->modifierFlags())
+	mine := ev->window() == win.window
+	#partial switch ev->type() {
+	case .ApplicationDefined:
+		sync.atomic_store(&win.wake_pending, false)
+		return
+	case .KeyDown:
+		if !mine do break
+		win.redraw = true
+		chars := ev->charactersIgnoringModifiers()->odinString()
+		key := Key{code = ev->keyCode(), mods = input.mods}
+		for r in chars {key.r = r; break}
+		if key.r >= 'A' && key.r <= 'Z' do key.r += 32
+		if win.marked == "" {
+			if handle_key(key) do return
+			if .Cmd in key.mods {
+				win.app->mainMenu()->performKeyEquivalent(ev)
+				return
+			}
+			if .Ctrl in key.mods || (key.r >= 0xF700 && key.r <= 0xF8FF) || key.r < ' ' || key.r == 0x7f do return
+		}
+		win.view->inputContext()->handleEvent(ev)
+		return
+	case .LeftMouseDown, .LeftMouseUp, .RightMouseDown, .OtherMouseDown:
+		if !mine do break
+		input.mouse = mouse_pos(ev)
+		#partial switch ev->type() {
+		case .LeftMouseDown:
+			input.down, input.pressed, input.clicks = true, true, int(ev->clickCount())
+		case .LeftMouseUp:
+			input.down, input.released = false, true
+		case .RightMouseDown:
+			input.right_pressed = true
+		case .OtherMouseDown:
+			input.middle_pressed = true
+		}
+		frame_build() // one build per click, so a fast down+up is never lost
+		win.redraw = true
+		if win.drag_window {
+			win.drag_window = false
+			if ev->clickCount() == 2 do win.window->performZoom(nil)
+			else do win.window->performWindowDragWithEvent(ev)
+			input.down = false
+			return
+		}
+	case .MouseMoved, .LeftMouseDragged, .MouseExited:
+		if !mine do break
+		input.mouse = mouse_pos(ev)
+		win.redraw = true
+	case .ScrollWheel:
+		if !mine do break
+		input.mouse = mouse_pos(ev)
+		k: f32 = ev->hasPreciseScrollingDeltas() ? 1 : 20
+		input.scroll += {f32(ev->scrollingDeltaX()) * k, f32(ev->scrollingDeltaY()) * k}
+		win.redraw = true
+	}
+	win.app->sendEvent(ev)
+}
+
+popup_menu :: proc(items: []string) -> int { // index or -1
+	if win.headless do return -1
+	menu := NS.Menu.alloc()->init()
+	defer menu->release()
+	menu->setAutoenablesItems(false)
+	for s, i in items {
+		if s == "" {
+			menu->addItem(NS.MenuItem.separatorItem())
+			continue
+		}
+		item := NS.MenuItem.alloc()->initWithTitle(nsstr(s), ObjC.sel_registerName("menuPick:"), NS.AT(""))
+		item->setTarget(NS.id(win.view))
+		item->setTag(NS.Integer(i))
+		menu->addItem(item)
+		item->release()
+	}
+	win.menu_pick = -1
+	menu->popUpMenuPositioningItem(nil, {CG.Float(input.mouse.x), CG.Float(gfx.size.y - input.mouse.y)}, win.view)
+	input.down = false
+	return win.menu_pick
+}
+
+confirm :: proc(title, detail, action: string) -> bool {
+	if win.headless do return test_confirm
+	a := NS.Alert.alloc()->init()
+	defer a->release()
+	a->setMessageText(nsstr(title))
+	a->setInformativeText(nsstr(detail))
+	a->addButtonWithTitle(nsstr(action))
+	a->addButtonWithTitle(NS.AT("Cancel"))
+	input.down = false
+	return a->runModal() == 1000
+}
+
+nsstr :: proc(s: string) -> ^NS.String {
+	c := strings.clone_to_cstring(s, context.temp_allocator)
+	return NS.String.stringWithUTF8String(c)
+}
+
+clipboard_get :: proc() -> string {
+	if win.headless do return test_clipboard
+	s := NS.Pasteboard.generalPasteboard()->stringForType(NS.PasteboardTypeString)
+	return s == nil ? "" : strings.clone(s->odinString(), context.temp_allocator)
+}
+
+clipboard_set :: proc(s: string) {
+	if win.headless {
+		delete(test_clipboard)
+		test_clipboard = strings.clone(s)
+		return
+	}
+	pb := NS.Pasteboard.generalPasteboard()
+	pb->clearContents()
+	pb->setString(nsstr(s), NS.PasteboardTypeString)
+}
+
+choose_folder :: proc() -> string {
+	if win.headless do return ""
+	p := NS.OpenPanel.openPanel()
+	p->setCanChooseDirectories(true)
+	p->setCanChooseFiles(true)
+	if p->runModal() != 1 do return ""
+	return strings.clone(p->URL()->path()->odinString(), context.temp_allocator)
+}
+
+move_to_trash :: proc(path: string) -> bool {
+	if win.headless do return os.rename(path, session_path(base_name(path))) == nil
+	ok, _ := NS.FileManager.defaultManager()->trashItemAtURL(NS.URL.fileURLWithPath(nsstr(path)), nil)
+	return bool(ok)
+}
+
+// --- the view: one class is content view, window delegate, app delegate and text input client
+
+id :: NS.id
+SEL :: ObjC.SEL
+
+make_view_class :: proc() -> ObjC.Class {
+	cls := ObjC.objc_allocateClassPair(ObjC.objc_getClass("NSView"), "SlabView", 0)
+	add :: proc(cls: ObjC.Class, name: cstring, imp: rawptr, types: cstring) {
+		ObjC.class_addMethod(cls, ObjC.sel_registerName(name), auto_cast imp, types)
+	}
+	yes :: proc "c" (self: id, cmd: SEL) -> bool {return true}
+	add(cls, "acceptsFirstResponder", rawptr(yes), "c@:")
+	add(cls, "wantsUpdateLayer", rawptr(yes), "c@:")
+	add(cls, "setFrameSize:", rawptr(proc "c" (self: id, cmd: SEL, size: CG.Size) {
+		context = win.ctx
+		Super :: struct {receiver: id, class: ObjC.Class}
+		s := Super{self, ObjC.objc_getClass("NSView")}
+		(proc "c" (s: ^Super, cmd: SEL, size: CG.Size))(rawptr(ObjC.objc_msgSendSuper))(&s, cmd, size)
+		if win.view == nil do return
+		fit_window()
+		live := bool(win.view->inLiveResize())
+		if !live {
+			win.redraw = true
+			return
+		}
+		frame_build()
+		gfx_present(true)
+	}), "v@:{CGSize=dd}")
+	add(cls, "viewDidChangeBackingProperties", rawptr(proc "c" (self: id, cmd: SEL) {
+		context = win.ctx
+		if win.view == nil do return
+		fit_window()
+		win.redraw = true
+	}), "v@:")
+	add(cls, "menuPick:", rawptr(proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) {
+		win.menu_pick = int(item->tag())
+	}), "v@:@")
+
+	// window and app delegate
+	add(cls, "windowShouldClose:", rawptr(proc "c" (self: id, cmd: SEL, sender: id) -> bool {
+		win.quit = true
+		return false
+	}), "c@:@")
+	add(cls, "applicationShouldTerminate:", rawptr(proc "c" (self: id, cmd: SEL, sender: id) -> uint {
+		context = win.ctx
+		return app_shutdown() ? 1 : 0
+	}), "Q@:@")
+	add(cls, "applicationDidBecomeActive:", rawptr(proc "c" (self: id, cmd: SEL, n: id) {
+		context = win.ctx
+		on_activate()
+		win.redraw = true
+	}), "v@:@")
+	add(cls, "application:openFile:", rawptr(proc "c" (self: id, cmd: SEL, app: id, name: ^NS.String) -> bool {
+		context = win.ctx
+		open_path(name->odinString())
+		win.redraw = true
+		return true
+	}), "c@:@@")
+
+	// NSTextInputClient: what dead keys, accents and input methods need
+	add(cls, "insertText:replacementRange:", rawptr(proc "c" (self: id, cmd: SEL, s: id, r: NS._NSRange) {
+		context = win.ctx
+		set_marked("")
+		insert_text(string_from_input(s))
+		win.redraw = true
+	}), "v@:@{_NSRange=QQ}")
+	add(cls, "setMarkedText:selectedRange:replacementRange:", rawptr(proc "c" (self: id, cmd: SEL, s: id, sel, r: NS._NSRange) {
+		context = win.ctx
+		set_marked(string_from_input(s))
+		win.redraw = true
+	}), "v@:@{_NSRange=QQ}{_NSRange=QQ}")
+	add(cls, "unmarkText", rawptr(proc "c" (self: id, cmd: SEL) {
+		context = win.ctx
+		set_marked("")
+	}), "v@:")
+	add(cls, "hasMarkedText", rawptr(proc "c" (self: id, cmd: SEL) -> bool {return win.marked != ""}), "c@:")
+	add(cls, "markedRange", rawptr(proc "c" (self: id, cmd: SEL) -> NS._NSRange {
+		if win.marked == "" do return {NS.UInteger(max(int)), 0}
+		return {0, NS.UInteger(len(win.marked))}
+	}), "{_NSRange=QQ}@:")
+	add(cls, "selectedRange", rawptr(proc "c" (self: id, cmd: SEL) -> NS._NSRange {return {0, 0}}), "{_NSRange=QQ}@:")
+	add(cls, "doCommandBySelector:", rawptr(proc "c" (self: id, cmd, sel: SEL) {}), "v@::")
+	add(cls, "validAttributesForMarkedText", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.Array {return NS.Array.array()}), "@@:")
+	add(cls, "attributedSubstringForProposedRange:actualRange:", rawptr(proc "c" (self: id, cmd: SEL, r: NS._NSRange, a: rawptr) -> id {return nil}), "@@:{_NSRange=QQ}^{_NSRange=QQ}")
+	add(cls, "characterIndexForPoint:", rawptr(proc "c" (self: id, cmd: SEL, p: CG.Point) -> uint {return 0}), "Q@:{CGPoint=dd}")
+	add(cls, "firstRectForCharacterRange:actualRange:", rawptr(proc "c" (self: id, cmd: SEL, r: NS._NSRange, a: rawptr) -> CG.Rect {
+		context = win.ctx
+		c := app.caret // where the candidate window goes
+		return win.window->convertRectToScreen({{CG.Float(c.x), CG.Float(gfx.size.y - c.y - c.h)}, {CG.Float(c.w), CG.Float(c.h)}})
+	}), "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}")
+	ObjC.class_addProtocol(cls, ObjC.objc_getProtocol("NSTextInputClient"))
+	ObjC.objc_registerClassPair(cls)
+	return cls
+}
+
+string_from_input :: proc(s: id) -> string { // NSString or NSAttributedString
+	str := (^NS.String)(s)
+	if bool(str->isKindOfClass(ObjC.objc_getClass("NSAttributedString"))) do str = (^NS.AttributedString)(s)->string()
+	return strings.clone(str->odinString(), context.temp_allocator)
+}
+
+set_marked :: proc(s: string) {
+	delete(win.marked)
+	win.marked = strings.clone(s)
+}
+
+make_menu :: proc() {
+	bar := NS.Menu.alloc()->init()
+	add :: proc(m: ^NS.Menu, title: cstring, action: cstring, key: cstring) {
+		m->addItem(NS.MenuItem.alloc()->initWithTitle(NS.String.stringWithUTF8String(title), ObjC.sel_registerName(action), NS.String.stringWithUTF8String(key)))
+	}
+	sub :: proc(bar: ^NS.Menu, title: cstring) -> ^NS.Menu {
+		item := NS.MenuItem.alloc()->init()
+		m := NS.Menu.alloc()->initWithTitle(NS.String.stringWithUTF8String(title))
+		item->setSubmenu(m)
+		bar->addItem(item)
+		return m
+	}
+	m := sub(bar, "slab")
+	add(m, "Hide slab", "hide:", "h")
+	add(m, "Quit slab", "terminate:", "q")
+	m = sub(bar, "Window")
+	add(m, "Minimize", "performMiniaturize:", "m")
+	add(m, "Zoom", "performZoom:", "")
+	add(m, "Enter Full Screen", "toggleFullScreen:", "")
+	win.app->setMainMenu(bar)
+}
+
+main :: proc() {
+	win.ctx = context
+	args := os.args[1:]
+	script: string
+	target: string
+	for i := 0; i < len(args); i += 1 {
+		if args[i] == "--script" && i + 1 < len(args) {
+			script = args[i + 1]
+			i += 1
+		} else if !strings.has_prefix(args[i], "-") {
+			target = args[i]
+		}
+	}
+	win.headless = script != ""
+
+	{
+		NS.scoped_autoreleasepool()
+		gfx_init(CA.Layer.layer())
+		if win.headless {
+			app_init(target)
+			test_run(script)
+			return
+		}
+		// AppKit needs some 80 ms before it can show a window. Meanwhile this thread loads the project and
+		// draws the first frame for the last window size, so all glyphs, icons and pages are ready.
+		early := thread.create_and_start_with_data(&target, proc(target: rawptr) {
+			NS.scoped_autoreleasepool()
+			app_init((^string)(target)^)
+			if s, err := os.read_entire_file(session_path("size"), context.temp_allocator); err == nil {
+				w, _, h := strings.partition(string(s), " ")
+				gfx.size = {f32(parse_uint(w)), f32(parse_uint(h))}
+			}
+			if gfx.size.x < 100 || gfx.size.y < 100 do gfx.size = {1440, 900}
+			gfx_set_fonts(2, gfx.code_size)
+			frame_build()
+			if s := gfx_surface(); s != nil do gfx_draw_surface(s)
+			free_all(context.temp_allocator)
+		}, win.ctx)
+
+		win.app = NS.Application.sharedApplication()
+		win.app->setActivationPolicy(.Regular)
+
+		screen := NS.Screen.mainScreen()->visibleFrame()
+		win.window = NS.Window.alloc()->initWithContentRect(screen, {.Titled, .Closable, .Miniaturizable, .Resizable, .FullSizeContentView}, .Buffered, false)
+		win.window->setReleasedWhenClosed(false)
+		win.window->setTitleVisibility(.Hidden)
+		win.window->setTitlebarAppearsTransparent(true)
+		win.window->setTabbingMode(.Disallowed)
+		win.window->setMinSize({600, 400})
+		win.window->setAppearance(NS.Appearance.appearanceNamed(NS.AppearanceNameDarkAqua))
+		win.window->setAcceptsMouseMovedEvents(true)
+		win.window->setFrameAutosaveName(NS.AT("slab"))
+
+		view := (^NS.View)(ObjC.class_createInstance(make_view_class(), 0))->initWithFrame({{0, 0}, win.window->contentLayoutRect().size})
+		thread.join(early)
+		view->setLayer(gfx.layer)
+		view->setWantsLayer(true)
+		win.window->setContentView(view)
+		win.window->setDelegate((^NS.WindowDelegate)(view))
+		win.app->setDelegate((^NS.ApplicationDelegate)(view))
+		win.view = view
+
+		fit_window()
+		win.window->makeFirstResponder(view)
+		frame_build()
+		gfx_present(false)
+		win.window->makeKeyAndOrderFront(nil)
+		if t0 := os.get_env("SLAB_T0", context.temp_allocator); t0 != "" { // ./bench.sh
+			intrinsics.objc_send(nil, CA_Transaction, "flush")
+			fmt.eprintfln("%.1f %d %d", f64(time.to_unix_nanoseconds(time.now()) - i64(parse_uint(t0))) / 1e6, int(gfx.size.x), int(gfx.size.y))
+		}
+		make_menu()
+		win.app->finishLaunching()
+		win.app->activate()
+	}
+
+	win.redraw = true
+	forever := NS.Date.distantFuture()
+	past := NS.Date.distantPast()
+	for {
+		if win.quit {
+			if app_shutdown() do break
+			win.quit = false
+			win.redraw = true
+		}
+		NS.scoped_autoreleasepool()
+		until := forever
+		if win.wake_at != {} do until = NS.Date.dateWithTimeIntervalSinceNow(NS.TimeInterval(max(time.duration_seconds(time.tick_diff(time.tick_now(), win.wake_at)), 0)))
+		if win.redraw do until = past
+		ev := win.app->nextEventMatchingMask(NS.EventMaskAny, until, NS.DefaultRunLoopMode, true)
+		for ev != nil {
+			handle_event(ev)
+			ev = win.app->nextEventMatchingMask(NS.EventMaskAny, past, NS.DefaultRunLoopMode, true)
+		}
+		if win.wake_at != {} && time.tick_diff(win.wake_at, time.tick_now()) >= 0 {
+			win.wake_at = {}
+			win.redraw = true
+		}
+		app_tick()
+		if win.open_dialog {
+			win.open_dialog = false
+			input.down = false
+			if p := choose_folder(); p != "" do open_path(p)
+		}
+		if win.redraw {
+			win.redraw = false
+			frame_build()
+			gfx_present(false)
+			#partial switch win.cursor {
+			case .Arrow: NS.Cursor.arrowCursor()->set()
+			case .IBeam: NS.Cursor.IBeamCursor()->set()
+			case .Resize: NS.Cursor.resizeLeftRightCursor()->set()
+			}
+		}
+		free_all(context.temp_allocator)
+	}
+}

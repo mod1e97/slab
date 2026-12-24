@@ -1,0 +1,61 @@
+# discard: [id].ts must not be read as a pattern that also matches i.ts
+confirm no
+sh echo one > '[id].ts'; echo one > i.ts; git add . && git commit -qm base
+sh echo two > '[id].ts'; echo two > i.ts; echo new > fresh.ts
+wait
+discard [id].ts
+wait
+expect-file [id].ts two\n
+confirm yes
+discard [id].ts
+wait
+expect-file [id].ts one\n
+expect-file i.ts two\n
+# refused as a whole while another command runs
+stage [id].ts
+discard
+wait
+expect-state changes=2 ahead=2 hits=0 notice=Stage is still running, try again
+expect-file fresh.ts new\n
+discard
+wait
+expect-file i.ts one\n
+sh test ! -e fresh.ts && test -z "$(git status --porcelain)"
+
+# rename keeps the open tab on the file
+open i.ts
+rename i.ts
+key cmd+a
+type j.ts
+key enter
+wait
+expect-tab j.ts
+key cmd+down
+type more
+sleep 1100
+wait
+expect-file j.ts one\nmore
+sh test ! -e i.ts
+# never over another file
+rename j.ts
+key cmd+a
+type README.md
+key enter
+wait
+expect-tab j.ts
+sh grep -q Fixture README.md
+
+# tabs and cursors survive a restart
+open README.md
+key cmd+up
+key right 3
+restart
+wait
+expect-tab README.md
+expect-cursor 2 tabs, byte 3
+
+# trash closes the tab
+trash README.md
+wait
+expect-tab j.ts
+sh test ! -e README.md

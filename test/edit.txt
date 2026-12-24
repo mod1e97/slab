@@ -1,0 +1,134 @@
+# typing, undo, indentation, brackets
+sh printf 'one\ntwo\nthree\n' > t.txt
+open t.txt
+type zero\n
+expect zero\none\ntwo\nthree\n
+key cmd+z 2
+expect one\ntwo\nthree\n
+key cmd+shift+z 2
+expect zero\none\ntwo\nthree\n
+key cmd+z 2
+key cmd+down
+type é日本
+key left 2
+key backspace
+expect one\ntwo\nthree\n日本
+key cmd+z 3
+expect one\ntwo\nthree\n
+
+# selection, copy, cut, paste
+key cmd+up
+key alt+shift+right
+expect-sel one
+key cmd+c
+key right
+key cmd+v
+expect oneone\ntwo\nthree\n
+key cmd+z
+key cmd+a
+expect-sel one\ntwo\nthree\n
+key cmd+x
+expect
+key cmd+z
+expect one\ntwo\nthree\n
+
+# line commands
+key cmd+up
+key alt+down
+expect two\none\nthree\n
+key alt+up
+expect one\ntwo\nthree\n
+key alt+shift+down
+expect one\none\ntwo\nthree\n
+key cmd+z
+expect one\ntwo\nthree\n
+key alt+backspace
+key delete
+expect ne\ntwo\nthree\n
+key cmd+z
+key cmd+shift+k
+expect two\nthree\n
+key cmd+z
+key cmd+a
+key tab
+key shift+tab
+expect one\ntwo\nthree\n
+key cmd+s
+expect-file t.txt one\ntwo\nthree\n
+
+# auto indent and comments
+sh printf 'function a() {\n\treturn 1;\n}\n' > c.ts
+open c.ts
+key cmd+right
+key enter
+type let x = 1;
+expect function a() {\n\tlet x = 1;\n\treturn 1;\n}\n
+key cmd+/
+expect function a() {\n\t// let x = 1;\n\treturn 1;\n}\n
+key cmd+/
+expect function a() {\n\tlet x = 1;\n\treturn 1;\n}\n
+key cmd+z 4
+
+# find and replace
+sh printf 'foo bar Foo foo\n' > f.txt
+open f.txt
+key cmd+f
+type foo
+expect-sel foo
+key enter
+expect-sel Foo
+key enter
+key enter
+key tab
+type x
+key cmd+enter
+expect x bar x x\n
+key esc
+key cmd+z
+expect foo bar Foo foo\n
+case on
+key cmd+f
+type foo
+key tab
+key cmd+a
+type yy
+key cmd+enter
+expect yy bar Foo yy\n
+case off
+key esc
+
+# autosave, CRLF, disk changes
+sh printf 'a\r\nb\r\n' > crlf.txt
+open crlf.txt
+key cmd+down
+type c\n
+sleep 1100
+wait
+expect-file crlf.txt a\r\nb\r\nc\r\n
+sh printf 'changed\n' > crlf.txt
+wait
+expect changed\n
+key cmd+up
+type X
+sh sleep 0.02; printf 'theirs\n' > crlf.txt
+wait
+expect Xchanged\n
+sleep 1100
+wait
+expect-file crlf.txt theirs\n
+
+# mouse: click, drag, double click (gutter is 3 digits + 38)
+open t.txt
+press 66 100
+drag 84 100
+expect-sel on
+dclick 90 125
+expect-sel two
+
+# tabs
+expect-tab t.txt
+key cmd+w
+key cmd+shift+t
+expect-tab t.txt
+key cmd+1
+expect-tab c.ts

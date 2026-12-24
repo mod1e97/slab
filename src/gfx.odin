@@ -1,0 +1,553 @@
+package slab
+
+// Everything on screen is a list of Quads (solid, rounded, or a glyph from the atlas) that the CPU
+// draws into one of two surfaces shared with the window server. Metal would cost 10 to 60 MB more
+// and a shader compile, for frames that take a few milliseconds here.
+// Layout is in points; quads are in pixels.
+
+import "base:intrinsics"
+import "core:math"
+import "core:slice"
+import "core:time"
+import "core:unicode/utf8"
+import CF "core:sys/darwin/CoreFoundation"
+import CG "core:sys/darwin/CoreGraphics"
+import CT "core:sys/darwin/CoreText"
+import NS "vendor:darwin/AppKit"
+import CA "vendor:darwin/QuartzCore"
+
+foreign import IOSurface "system:IOSurface.framework"
+@(default_calling_convention = "c")
+foreign IOSurface {
+	IOSurfaceCreate :: proc(properties: ^NS.Dictionary) -> rawptr ---
+	IOSurfaceLock :: proc(s: rawptr, options: u32, seed: ^u32) -> i32 ---
+	IOSurfaceUnlock :: proc(s: rawptr, options: u32, seed: ^u32) -> i32 ---
+	IOSurfaceGetBaseAddress :: proc(s: rawptr) -> rawptr ---
+	IOSurfaceGetBytesPerRow :: proc(s: rawptr) -> int ---
+	IOSurfaceIsInUse :: proc(s: rawptr) -> b8 ---
+}
+
+@(objc_class = "CATransaction")
+CA_Transaction :: struct {using _: NS.Object}
+
+Rect :: struct {x, y, w, h: f32}
+Color :: [4]u8
+Quad :: struct {
+	rect:   [4]f32,
+	uv:     [4]u16,
+	color:  Color,
+	radius: f32,
+}
+#assert(size_of(Quad) == 32)
+
+ATLAS_SIZE :: 1024
+MAX_QUADS :: 48 * 1024
+
+Font :: struct {
+	ct:        CT.FontRef,
+	ascent:    f32, // pixels
+	descent:   f32,
+	glyphs:    [128]CG.Glyph,
+	advances:  [128]f32,
+}
+Font_Id :: distinct u16
+FONT_CODE :: Font_Id(0)
+FONT_UI :: Font_Id(1)
+FONT_UI_BOLD :: Font_Id(2)
+FONT_SMALL :: Font_Id(3)
+FONT_TAG :: Font_Id(4)
+
+Glyph_Key :: struct {font: Font_Id, glyph: CG.Glyph}
+Glyph_Slot :: struct {u, v, w, h: u16, ox, oy: f32}
+Rune_Glyph :: struct {font: Font_Id, glyph: CG.Glyph, advance: f32}
+Icon_Key :: struct {name: string, size: f32}
+
+gfx: struct {
+	layer:         ^CA.Layer,
+	surfaces:      [2]rawptr, // the back one is drawn, then handed to the window server
+	surface_size:  [2]int,
+	back:          int,
+	atlas:         [ATLAS_SIZE*ATLAS_SIZE]u8,
+	quads:         [MAX_QUADS]Quad,
+	quad_count:    int,
+	clip:          Rect,
+	scale:         f32,
+	size:          [2]f32, // points
+	fonts:         [dynamic]CT.FontRef, // indexed by Font_Id, fallbacks appended
+	base:          [5]Font,
+	code_size:     f32,
+	cell:          f32, // code cell width in points
+	line_h:        f32, // code line height in points
+	glyphs:        map[Glyph_Key]Glyph_Slot,
+	runes:         map[u64]Rune_Glyph,
+	ligatures:     map[[8]u8][8]CG.Glyph,
+	icons:         map[Icon_Key]Glyph_Slot,
+	pack_x, pack_y, pack_h: int,
+	atlas_full:    bool,
+	scratch:       CG.ContextRef,
+	scratch_px:    [^]u8,
+	scratch_rgba:  CG.ContextRef,
+	scratch_rgba_px: [^]u8,
+}
+
+SCRATCH_W :: 512
+SCRATCH_H :: 128
+
+cfstr :: proc(s: string) -> CF.StringRef {
+	return CF.StringCreateWithBytes(nil, raw_data(s), CF.Index(len(s)), CF.StringEncoding(0x08000100), false)
+}
+
+gfx_init :: proc(layer: ^CA.Layer) {
+	gfx.layer = layer
+	layer->setOpaque(true)
+	intrinsics.objc_send(nil, layer, "setContentsGravity:", NS.AT("topLeft"))
+
+	gray := CG.ColorSpaceCreateDeviceGray()
+	gfx.scratch = CG.BitmapContextCreate(nil, SCRATCH_W, SCRATCH_H, 8, SCRATCH_W, gray, {})
+	gfx.scratch_px = ([^]u8)(CG.BitmapContextGetData(gfx.scratch))
+	CG.ContextSetGrayFillColor(gfx.scratch, 1, 1)
+	CG.ContextSetShouldSmoothFonts(gfx.scratch, false)
+}
+
+// Called at startup, on zoom, and when the window moves to a display with another scale.
+gfx_set_fonts :: proc(scale, code_size: f32) {
+	for f in gfx.fonts do CF.Release(CF.TypeRef(f))
+	clear(&gfx.fonts)
+	clear(&gfx.runes)
+	clear(&gfx.ligatures)
+	atlas_reset()
+	gfx.scale = scale
+	gfx.code_size = code_size
+
+	make_font :: proc(ct: CT.FontRef, slot: int) {
+		append(&gfx.fonts, ct)
+		f := &gfx.base[slot]
+		f.ct = ct
+		f.ascent = f32(CT.FontGetAscent(ct))
+		f.descent = f32(CT.FontGetDescent(ct))
+		chars: [128]CF.UniChar
+		for i in 32 ..< 127 do chars[i] = CF.UniChar(i)
+		adv: [128]CG.Size
+		CT.FontGetGlyphsForCharacters(ct, &chars[0], &f.glyphs[0], 128)
+		CT.FontGetAdvancesForGlyphs(ct, .Horizontal, &f.glyphs[0], &adv[0], 128)
+		for a, i in adv do f.advances[i] = f32(a.width)
+	}
+	s := CG.Float(scale)
+	mono := cfstr("JetBrainsMono-Regular"); defer CF.Release(CF.TypeRef(mono))
+	bold := cfstr("JetBrainsMono-Bold"); defer CF.Release(CF.TypeRef(bold))
+	make_font(CT.FontCreateWithName(mono, CG.Float(code_size) * s, nil), 0)
+	make_font(CT.FontCreateUIFontForLanguage(.System, 13 * s, nil), 1)
+	make_font(CT.FontCreateUIFontForLanguage(.EmphasizedSystem, 13 * s, nil), 2)
+	make_font(CT.FontCreateUIFontForLanguage(.System, 11.5 * s, nil), 3)
+	make_font(CT.FontCreateWithName(bold, 10 * s, nil), 4)
+
+	code := &gfx.base[0]
+	gfx.cell = code.advances['0'] / scale
+	gfx.line_h = math.round((code.ascent + code.descent) * 1.16) / scale
+}
+
+atlas_reset :: proc() {
+	clear(&gfx.glyphs)
+	clear(&gfx.icons)
+	gfx.pack_x, gfx.pack_y, gfx.pack_h = 0, 0, 0
+	gfx.atlas_full = false
+}
+
+atlas_put :: proc(px: [^]u8, stride, w, h: int) -> (slot: Glyph_Slot, ok: bool) {
+	if gfx.pack_x + w + 1 > ATLAS_SIZE {
+		gfx.pack_x = 0
+		gfx.pack_y += gfx.pack_h + 1
+		gfx.pack_h = 0
+	}
+	if gfx.pack_y + h > ATLAS_SIZE {
+		gfx.atlas_full = true // the frame is rebuilt after a reset, see frame_build
+		return
+	}
+	for row in 0 ..< h do copy(gfx.atlas[(gfx.pack_y + row)*ATLAS_SIZE + gfx.pack_x:][:w], px[row*stride:][:w])
+	slot = {u = u16(gfx.pack_x), v = u16(gfx.pack_y), w = u16(w), h = u16(h)}
+	gfx.pack_x += w + 1
+	gfx.pack_h = max(gfx.pack_h, h)
+	return slot, true
+}
+
+glyph_slot :: proc(font: Font_Id, glyph: CG.Glyph) -> Glyph_Slot {
+	key := Glyph_Key{font, glyph}
+	if slot, ok := gfx.glyphs[key]; ok do return slot
+	g := glyph
+	ct := gfx.fonts[font]
+	bb := CT.FontGetBoundingRectsForGlyphs(ct, .Horizontal, &g, nil, 1)
+	slot: Glyph_Slot
+	if bb.size.width > 0 && bb.size.height > 0 {
+		x0 := math.floor(f32(bb.origin.x)) - 1
+		y0 := math.floor(f32(bb.origin.y)) - 1
+		w := min(int(math.ceil(f32(bb.origin.x + bb.size.width)) + 1 - x0), SCRATCH_W)
+		h := min(int(math.ceil(f32(bb.origin.y + bb.size.height)) + 1 - y0), SCRATCH_H)
+		for row in SCRATCH_H - h ..< SCRATCH_H do slice.zero(gfx.scratch_px[row*SCRATCH_W:][:w])
+		pos := CG.Point{CG.Float(-x0), CG.Float(-y0)}
+		CT.FontDrawGlyphs(ct, &g, &pos, 1, gfx.scratch)
+		ok: bool
+		slot, ok = atlas_put(gfx.scratch_px[(SCRATCH_H - h)*SCRATCH_W:], SCRATCH_W, w, h)
+		if !ok do return {}
+		slot.ox = x0
+		slot.oy = -(y0 + f32(h))
+	}
+	gfx.glyphs[key] = slot
+	return slot
+}
+
+rune_glyph :: proc(font: Font_Id, r: rune) -> Rune_Glyph {
+	if r < 128 {
+		f := &gfx.base[font]
+		return {font, f.glyphs[r], f.advances[r]}
+	}
+	key := u64(font) << 32 | u64(r)
+	if g, ok := gfx.runes[key]; ok do return g
+	bytes, n := utf8.encode_rune(r)
+	s := cfstr(string(bytes[:n]))
+	defer CF.Release(CF.TypeRef(s))
+	units: [2]CF.UniChar
+	count: CF.Index = 1
+	if r >= 0x10000 {
+		units = {CF.UniChar(0xD800 + (r - 0x10000) >> 10), CF.UniChar(0xDC00 + (r - 0x10000) & 0x3FF)}
+		count = 2
+	} else {
+		units[0] = CF.UniChar(r)
+	}
+	out := Rune_Glyph{font = font}
+	glyphs: [2]CG.Glyph
+	if !CT.FontGetGlyphsForCharacters(gfx.fonts[font], &units[0], &glyphs[0], count) {
+		ct := CT.FontCreateForString(gfx.fonts[font], s, {0, count})
+		found := -1
+		for f, i in gfx.fonts do if CF.Equal(CF.TypeRef(f), CF.TypeRef(ct)) {found = i; break}
+		if found < 0 {
+			found = len(gfx.fonts)
+			append(&gfx.fonts, ct)
+		} else {
+			CF.Release(CF.TypeRef(ct))
+		}
+		out.font = Font_Id(found)
+		CT.FontGetGlyphsForCharacters(gfx.fonts[found], &units[0], &glyphs[0], count)
+	}
+	out.glyph = glyphs[0]
+	adv: CG.Size
+	CT.FontGetAdvancesForGlyphs(gfx.fonts[out.font], .Horizontal, &out.glyph, &adv, 1)
+	out.advance = f32(adv.width)
+	gfx.runes[key] = out
+	return out
+}
+
+// --- quads
+
+intersect :: proc(a, b: Rect) -> Rect {
+	x0, y0 := max(a.x, b.x), max(a.y, b.y)
+	x1, y1 := min(a.x + a.w, b.x + b.w), min(a.y + a.h, b.y + b.h)
+	return {x0, y0, max(x1 - x0, 0), max(y1 - y0, 0)}
+}
+
+inside :: proc(r: Rect, p: [2]f32) -> bool {
+	return p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h
+}
+
+// Usage: old := push_clip(r); defer gfx.clip = old
+push_clip :: proc(r: Rect) -> Rect {
+	old := gfx.clip
+	gfx.clip = intersect(old, r)
+	return old
+}
+
+fill :: proc(r: Rect, color: Color, radius: f32 = 0) {
+	c := intersect(r, gfx.clip)
+	if c.w <= 0 || c.h <= 0 || gfx.quad_count == MAX_QUADS do return
+	s := gfx.scale
+	x0, y0 := math.round(c.x*s), math.round(c.y*s)
+	x1, y1 := math.round((c.x + c.w)*s), math.round((c.y + c.h)*s)
+	whole := abs(c.w - r.w) + abs(c.h - r.h) < 0.01 // a clipped box gets square corners
+	gfx.quads[gfx.quad_count] = {rect = {x0, y0, x1 - x0, y1 - y0}, color = color, radius = whole ? radius*s : 0}
+	gfx.quad_count += 1
+}
+
+// x, y in pixels
+put_slot :: proc(slot: Glyph_Slot, x, y: f32, color: Color) {
+	if slot.w == 0 || gfx.quad_count == MAX_QUADS do return
+	s := gfx.scale
+	x0, y0 := math.round(x), math.round(y)
+	x1, y1 := x0 + f32(slot.w), y0 + f32(slot.h)
+	cx0, cy0 := max(x0, math.round(gfx.clip.x*s)), max(y0, math.round(gfx.clip.y*s))
+	cx1, cy1 := min(x1, math.round((gfx.clip.x + gfx.clip.w)*s)), min(y1, math.round((gfx.clip.y + gfx.clip.h)*s))
+	if cx1 <= cx0 || cy1 <= cy0 do return
+	gfx.quads[gfx.quad_count] = {
+		rect  = {cx0, cy0, cx1 - cx0, cy1 - cy0},
+		uv    = {slot.u + u16(cx0 - x0), slot.v + u16(cy0 - y0), u16(cx1 - cx0), u16(cy1 - cy0)},
+		color = color,
+	}
+	gfx.quad_count += 1
+}
+
+// Baseline that centers a font in a row, in pixels.
+baseline :: proc(font: Font_Id, y, h: f32) -> f32 {
+	f := &gfx.base[font]
+	return math.round((y + h*0.5)*gfx.scale + (f.ascent - f.descent)*0.5)
+}
+
+text_width :: proc(font: Font_Id, s: string) -> f32 {
+	w: f32
+	for r in s do w += rune_glyph(font, r).advance
+	return w / gfx.scale
+}
+
+// Draws one line vertically centered in [y, y+h]. Stops with an ellipsis at max_x. Returns the end x.
+text :: proc(font: Font_Id, s: string, x, y, h: f32, color: Color, max_x: f32 = max(f32)) -> f32 {
+	base := baseline(font, y, h)
+	pen := x * gfx.scale
+	limit := max_x == max(f32) ? max_x : max_x*gfx.scale
+	dots := rune_glyph(font, '…')
+	fits := limit == max(f32) || pen + text_width(font, s)*gfx.scale <= limit
+	for r in s {
+		if r < ' ' do continue
+		g := rune_glyph(font, r)
+		if !fits && pen + g.advance + dots.advance > limit {
+			if pen + dots.advance <= limit {
+				slot := glyph_slot(dots.font, dots.glyph)
+				put_slot(slot, pen + slot.ox, base + slot.oy, color)
+				pen += dots.advance
+			}
+			break
+		}
+		slot := glyph_slot(g.font, g.glyph)
+		put_slot(slot, pen + slot.ox, base + slot.oy, color)
+		pen += g.advance
+	}
+	return pen / gfx.scale
+}
+
+is_ligature_char :: proc(c: u8) -> bool {
+	switch c {
+	case '=', '!', '<', '>', '-', '&', '|', ':', '+', '*', '/', '.', '?', '~', '#', '%', '^', '_', '$', ';', '\\', '@':
+		return true
+	}
+	return false
+}
+
+// JetBrains Mono ligatures replace glyphs one for one, so a shaped run is just other glyph ids per cell.
+ligature_glyphs :: proc(s: string) -> [8]CG.Glyph {
+	key: [8]u8
+	copy(key[:], s)
+	if g, ok := gfx.ligatures[key]; ok do return g
+	out: [8]CG.Glyph
+	for i in 0 ..< len(s) do out[i] = gfx.base[0].glyphs[s[i]]
+	str := cfstr(s); defer CF.Release(CF.TypeRef(str))
+	k, v := rawptr(CT.kFontAttributeName), rawptr(gfx.base[0].ct)
+	attrs := CF.DictionaryCreate(nil, &k, &v, 1, &CF.kTypeDictionaryKeyCallBacks, &CF.kTypeDictionaryValueCallBacks)
+	defer CF.Release(CF.TypeRef(attrs))
+	as := CF.AttributedStringCreate(nil, str, attrs); defer CF.Release(CF.TypeRef(as))
+	line := CT.LineCreateWithAttributedString(as); defer CF.Release(CF.TypeRef(line))
+	runs := CT.LineGetGlyphRuns(line)
+	if CF.ArrayGetCount(runs) == 1 {
+		run := CT.RunRef(CF.ArrayGetValueAtIndex(runs, 0))
+		if int(CT.RunGetGlyphCount(run)) == len(s) do CT.RunGetGlyphs(run, {0, 0}, &out[0])
+	}
+	gfx.ligatures[key] = out
+	return out
+}
+
+rune_cells :: proc(r: rune) -> int {
+	if r < 0x300 do return 1
+	switch r {
+	case 0x300 ..= 0x36F, 0x200B ..= 0x200D, 0xFE00 ..= 0xFE0F, 0x20D0 ..= 0x20FF:
+		return 0
+	case 0x1100 ..= 0x115F, 0x2E80 ..= 0xA4CF, 0xAC00 ..= 0xD7A3, 0xF900 ..= 0xFAFF, 0xFE30 ..= 0xFE6F, 0xFF00 ..= 0xFF60, 0x1F300 ..= 0x1FAFF, 0x20000 ..= 0x3FFFD:
+		return 2
+	}
+	return 1
+}
+
+TAB_CELLS :: 4
+
+// Draws code on the cell grid, starting at column col. Returns the end column.
+code_text :: proc(s: string, x: f32, col: int, y: f32, color: Color) -> int {
+	base := baseline(FONT_CODE, y, gfx.line_h)
+	ox, cell := x*gfx.scale, gfx.cell*gfx.scale
+	col := col
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < 128 {
+			if c == '\t' {
+				col += TAB_CELLS - col%TAB_CELLS
+				i += 1
+				continue
+			}
+			if is_ligature_char(c) {
+				n := 1
+				for i + n < len(s) && n < 8 && is_ligature_char(s[i + n]) do n += 1
+				if n > 1 {
+					glyphs := ligature_glyphs(s[i:i + n])
+					for g in glyphs[:n] {
+						slot := glyph_slot(FONT_CODE, g)
+						put_slot(slot, ox + f32(col)*cell + slot.ox, base + slot.oy, color)
+						col += 1
+					}
+					i += n
+					continue
+				}
+			}
+			if c > ' ' {
+				slot := glyph_slot(FONT_CODE, gfx.base[0].glyphs[c])
+				put_slot(slot, ox + f32(col)*cell + slot.ox, base + slot.oy, color)
+			}
+			col += 1
+			i += 1
+			continue
+		}
+		r, n := utf8.decode_rune_in_string(s[i:])
+		g := rune_glyph(FONT_CODE, r)
+		slot := glyph_slot(g.font, g.glyph)
+		put_slot(slot, ox + f32(col)*cell + slot.ox, base + slot.oy, color)
+		col += rune_cells(r)
+		i += n
+	}
+	return col
+}
+
+// SF Symbol, centered in r. name must be a literal: it is kept as the cache key.
+icon :: proc(name: string, r: Rect, color: Color, size: f32 = 14) {
+	key := Icon_Key{name, size}
+	slot, ok := gfx.icons[key]
+	if !ok {
+		if gfx.scratch_rgba == nil {
+			gfx.scratch_rgba = CG.BitmapContextCreate(nil, 128, 128, 8, 128*4, CG.ColorSpaceCreateDeviceRGB(), transmute(CG.BitmapInfo)u32(1)) // premultiplied last
+			gfx.scratch_rgba_px = ([^]u8)(CG.BitmapContextGetData(gfx.scratch_rgba))
+		}
+		img := NS.Image.imageWithSystemSymbolName(NS.String.alloc()->initWithOdinString(name), nil)
+		if img != nil {
+			img = img->imageWithSymbolConfiguration(NS.ImageSymbolConfiguration.configurationWithPointSize_weight(CG.Float(size*gfx.scale), 0))
+			sz := img->size()
+			w := min(int(math.ceil(f32(sz.width))), 128)
+			h := min(int(math.ceil(f32(sz.height))), 128)
+			slice.zero(gfx.scratch_rgba_px[:128*128*4])
+			box := NS.Rect{{0, 0}, {CG.Float(w), CG.Float(h)}}
+			cg := img->CGImageForProposedRect(&box, nil, nil)
+			CG.ContextDrawImage(gfx.scratch_rgba, {{0, 0}, {CG.Float(w), CG.Float(h)}}, cg)
+			alpha: [128*128]u8
+			for y in 0 ..< h do for x in 0 ..< w {
+				alpha[y*w + x] = gfx.scratch_rgba_px[((128 - h + y)*128 + x)*4 + 3]
+			}
+			slot, ok = atlas_put(&alpha[0], w, w, h)
+			if !ok do return
+		}
+		gfx.icons[key] = slot
+	}
+	s := gfx.scale
+	put_slot(slot, (r.x + r.w*0.5)*s - f32(slot.w)*0.5, (r.y + r.h*0.5)*s - f32(slot.h)*0.5, color)
+}
+
+// --- frame
+
+gfx_begin :: proc() {
+	gfx.quad_count = 0
+	gfx.clip = {0, 0, gfx.size.x, gfx.size.y}
+}
+
+// dst and color are 0xAARRGGBB, a is 0..255
+blend :: #force_inline proc "contextless" (dst, color, a: u32) -> u32 {
+	a := a + a>>7 // 0..256
+	rb, ag := dst & 0xff00ff, dst >> 8 & 0xff00ff
+	rb += ((color & 0xff00ff) - rb)*a >> 8
+	ag += ((color >> 8 & 0xff00ff) - ag)*a >> 8
+	return rb & 0xff00ff | (ag & 0xff00ff) << 8
+}
+
+gfx_draw :: proc(px: [^]u32, stride, width, height: int) {
+	for q in gfx.quads[:gfx.quad_count] {
+		x0, y0 := max(int(q.rect.x), 0), max(int(q.rect.y), 0)
+		x1, y1 := min(int(q.rect.x + q.rect.z), width), min(int(q.rect.y + q.rect.w), height)
+		if x1 <= x0 || y1 <= y0 do continue
+		c := q.color
+		color := 0xff000000 | u32(c.r) << 16 | u32(c.g) << 8 | u32(c.b)
+		alpha := u32(c.a)
+		n := x1 - x0
+
+		if q.uv.z != 0 { // glyph
+			for y in y0 ..< y1 {
+				dst := px[y*stride + x0:][:n]
+				src := gfx.atlas[(int(q.uv.y) + y - y0)*ATLAS_SIZE + int(q.uv.x):][:n]
+				for i := 0; i < n; {
+					if i + 8 <= n && intrinsics.unaligned_load((^u64)(&src[i])) == 0 { // most of a glyph's box is empty
+						i += 8
+						continue
+					}
+					if a := u32(src[i]); a != 0 {
+						if alpha != 255 do a = a*alpha/255
+						dst[i] = a == 255 ? color : blend(dst[i], color, a)
+					}
+					i += 1
+				}
+			}
+			continue
+		}
+
+		for y in y0 ..< y1 {
+			row := px[y*stride + x0:][:n]
+			if q.radius > 0 {
+				half := [2]f32{q.rect.z, q.rect.w}*0.5
+				dy := abs(f32(y) + 0.5 - q.rect.y - half.y) - half.y + q.radius
+				if dy > 0 { // a row through the corners
+					for &p, i in row {
+						dx := abs(f32(x0 + i) + 0.5 - q.rect.x - half.x) - half.x + q.radius
+						cover := clamp(0.5 - (math.sqrt(max(dx, 0)*max(dx, 0) + dy*dy) - q.radius), 0, 1)
+						p = blend(p, color, u32(cover*f32(alpha) + 0.5))
+					}
+					continue
+				}
+			}
+			if alpha == 255 do for &p in row do p = color
+			else do for &p in row do p = blend(p, color, alpha)
+		}
+	}
+}
+
+// The surface to draw next, or nil.
+gfx_surface :: proc() -> rawptr {
+	w, h := int(gfx.size.x*gfx.scale), int(gfx.size.y*gfx.scale)
+	if w <= 0 || h <= 0 do return nil
+	if gfx.surface_size != {w, h} {
+		gfx.surface_size = {w, h}
+		for &s in gfx.surfaces {
+			if s != nil do CF.Release(CF.TypeRef(s))
+			s = nil
+		}
+	}
+	if gfx.surfaces[gfx.back] == nil {
+		d := NS.MutableDictionary.alloc()->init()
+		defer d->release()
+		set :: proc(d: ^NS.MutableDictionary, key: ^NS.String, value: int) {
+			intrinsics.objc_send(nil, d, "setObject:forKey:", NS.id(NS.Number.numberWithInteger(NS.Integer(value))), NS.id(key))
+		}
+		set(d, NS.AT("IOSurfaceWidth"), w)
+		set(d, NS.AT("IOSurfaceHeight"), h)
+		set(d, NS.AT("IOSurfaceBytesPerElement"), 4)
+		set(d, NS.AT("IOSurfacePixelFormat"), 0x42475241) // BGRA
+		gfx.surfaces[gfx.back] = IOSurfaceCreate(d)
+	}
+	return gfx.surfaces[gfx.back]
+}
+
+gfx_draw_surface :: proc(surface: rawptr) {
+	IOSurfaceLock(surface, 0, nil)
+	gfx_draw(([^]u32)(IOSurfaceGetBaseAddress(surface)), IOSurfaceGetBytesPerRow(surface)/4, gfx.surface_size.x, gfx.surface_size.y)
+	IOSurfaceUnlock(surface, 0, nil)
+}
+
+gfx_present :: proc(in_live_resize: bool) {
+	surface := gfx_surface()
+	if surface == nil do return
+	// Still on screen until the display refreshes: this is what paces scrolling to the display.
+	for i := 0; i < 100 && bool(IOSurfaceIsInUse(surface)); i += 1 do time.sleep(200*time.Microsecond)
+
+	gfx_draw_surface(surface)
+	intrinsics.objc_send(nil, CA_Transaction, "begin")
+	intrinsics.objc_send(nil, CA_Transaction, "setDisableActions:", NS.BOOL(true))
+	intrinsics.objc_send(nil, gfx.layer, "setContents:", NS.id(surface))
+	intrinsics.objc_send(nil, CA_Transaction, "commit")
+	if !in_live_resize do intrinsics.objc_send(nil, CA_Transaction, "flush") // a live resize commits together with the window
+	gfx.back = 1 - gfx.back
+}

@@ -1,0 +1,65 @@
+expect-state changes=3 ahead=1 hits=0 notice=
+changes src/app.ts
+wait
+expect-tab app.ts
+expect-diff 0:0 1:1 2:2 3:3 4:4 5:5 6:6 7:7 8:8* 9:9 10:10 11:11 12:12* 13:13 14:14 15:15 16:16 17:17 18:18
+changes src/new.ts
+wait
+expect-diff -1:0*
+changes package.json
+wait
+expect-diff 0:-1* 1:-1* 2:-1* 3:-1*
+
+# project search skips ignored files
+view search
+click -200 110
+type LOAD
+wait
+expect-state changes=3 ahead=1 hits=4 notice=
+key cmd+a
+type limit
+wait
+
+# stage one file and commit only that
+stage src/app.ts
+wait
+message Raise the limit\n\nWith a body.
+commit
+wait
+sh test "$(git show --stat --format=%s%b HEAD | head -1)" = "Raise the limitWith a body."
+sh test "$(git show --name-only --format= HEAD)" = src/app.ts
+expect-state changes=2 ahead=2 hits=2 notice=
+# smart commit takes the rest
+message Everything else
+commit
+wait
+expect-state changes=0 ahead=3 hits=2 notice=
+sync
+wait
+expect-state changes=0 ahead=0 hits=2 notice=
+sh test "$(git rev-parse HEAD)" = "$(git -C ../remote.git rev-parse main)"
+
+# unstage
+sh echo hi > README.md; git add README.md
+wait
+unstage README.md
+wait
+sh test -z "$(git diff --cached --name-only)"
+
+# palette: files, create, rename, branches
+key cmd+p
+wait
+type ldts
+key enter
+expect-tab load.ts
+key cmd+n
+type sub/dir/made.ts
+key enter
+expect-tab made.ts
+expect-file sub/dir/made.ts
+key ctrl+g
+type 1
+key enter
+sh git switch -q feature 2>/dev/null || git stash -q -u && git switch -q feature
+wait
+sh test "$(git branch --show-current)" = feature

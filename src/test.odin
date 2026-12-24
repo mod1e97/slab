@@ -1,0 +1,216 @@
+package slab
+
+// slab --script FILE [folder]: runs commands without a window, for tests.
+// Uses the same event handling, frame building and drawing as the real thing.
+
+import "base:runtime"
+import "core:fmt"
+import "core:image"
+import "core:image/png"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:time"
+import NS "vendor:darwin/AppKit"
+
+test_confirm: bool // the answer to every question
+
+test_run :: proc(script: string) {
+	data, err := os.read_entire_file(script, context.allocator)
+	if err != nil do fatal("cannot read the script")
+	gfx.size = {1440, 900}
+	gfx_set_fonts(2, gfx.code_size)
+	failed := 0
+
+	settle :: proc() { // run background jobs to completion
+		deadline := time.tick_add(time.tick_now(), 20 * time.Second)
+		for {
+			NS.scoped_autoreleasepool()
+			app_tick()
+			frame_build()
+			if win.wake_at != {} && time.tick_diff(win.wake_at, time.tick_now()) >= 0 do win.wake_at = {}
+			if jobs.pending == 0 && !app.disk_files && app.search_due == {} && app.blame_due == {} do break
+			if time.tick_diff(deadline, time.tick_now()) > 0 do fatal("jobs did not finish")
+			time.sleep(2 * time.Millisecond)
+		}
+	}
+	unescape :: proc(s: string) -> string {
+		a, _ := strings.replace_all(s, `\n`, "\n")
+		b, _ := strings.replace_all(a, `\t`, "\t")
+		return b
+	}
+	settle()
+	n := 0
+	for raw in strings.split_lines(string(data)) {
+		n += 1
+		line := strings.trim_left_space(raw)
+		if line == "" || line[0] == '#' do continue
+		cmd, _, rest := strings.partition(line, " ")
+		check :: proc(n: int, what, got, want: string, failed: ^int) {
+			if got == want do return
+			failed^ += 1
+			fmt.printfln("FAIL line %d: %s\n  got  %q\n  want %q", n, what, got, want)
+		}
+		switch cmd {
+		case "size":
+			f := strings.fields(rest)
+			gfx.size = {f32(parse_uint(f[0])), f32(parse_uint(f[1]))}
+		case "open": open_path(strings.has_prefix(rest, "/") ? rest : strings.concatenate({app.root, "/", rest}))
+		case "type":
+			for r in unescape(rest) {
+				bytes, w := runtime.encode_rune(r)
+				if r == '\n' do handle_key({code = KEY_RETURN})
+				else if r == '\t' do handle_key({code = KEY_TAB})
+				else do insert_text(string(bytes[:w]))
+			}
+		case "paste":
+			clipboard_set(unescape(rest))
+			handle_key({r = 'v', mods = {.Cmd}, code = 9})
+		case "key": // key cmd+shift+z [times]
+			f := strings.fields(rest)
+			k := Key{code = 0xFFFF}
+			for part in strings.split(f[0], "+") do switch part {
+			case "cmd": k.mods += {.Cmd}
+			case "shift": k.mods += {.Shift}
+			case "ctrl": k.mods += {.Ctrl}
+			case "alt": k.mods += {.Alt}
+			case "left": k.code = KEY_LEFT
+			case "right": k.code = KEY_RIGHT
+			case "up": k.code = KEY_UP
+			case "down": k.code = KEY_DOWN
+			case "home": k.code = KEY_HOME
+			case "end": k.code = KEY_END
+			case "pageup": k.code = KEY_PAGE_UP
+			case "pagedown": k.code = KEY_PAGE_DOWN
+			case "enter": k.code = KEY_RETURN
+			case "tab": k.code = KEY_TAB
+			case "esc": k.code = KEY_ESCAPE
+			case "backspace": k.code = KEY_BACKSPACE
+			case "delete": k.code = KEY_DELETE
+			case: k.r = rune(part[0])
+			}
+			for _ in 0 ..< max(len(f) > 1 ? parse_uint(f[1]) : 1, 1) do handle_key(k)
+			frame_build()
+		case "click", "rclick", "move", "drag", "dclick": // x y; negative x counts from the right edge
+			f := strings.fields(rest)
+			x, _ := strconv.parse_f32(f[0])
+			y, _ := strconv.parse_f32(f[1])
+			if x < 0 do x += gfx.size.x
+			if y < 0 do y += gfx.size.y
+			input.mouse = {x, y}
+			switch cmd {
+			case "click", "dclick":
+				for c in 1 ..= (cmd == "click" ? 1 : 2) {
+					input.down, input.pressed, input.clicks = true, true, c
+					frame_build()
+					input.down, input.released = false, true
+					frame_build()
+				}
+			case "rclick":
+				input.right_pressed = true
+				frame_build()
+			case "drag": // from the last click position
+				input.down = true
+				frame_build()
+				input.down = false
+				frame_build()
+			case "move": frame_build()
+			}
+		case "press": // hold the button, for a following drag
+			f := strings.fields(rest)
+			x, _ := strconv.parse_f32(f[0])
+			y, _ := strconv.parse_f32(f[1])
+			input.mouse = {x, y}
+			input.down, input.pressed, input.clicks = true, true, 1
+			frame_build()
+		case "scroll":
+			dy, _ := strconv.parse_f32(rest)
+			input.scroll = {0, -dy}
+			frame_build()
+		case "case": app.match_case = rest == "on"
+		case "view": show_view(rest == "git" ? .Git : rest == "search" ? .Search : .Files)
+		case "message":
+			set_field(&app.commit, unescape(rest))
+		case "commit": commit_now()
+		case "sync": sync_now()
+		case "confirm": test_confirm = rest == "yes"
+		case "discard": ask_discard(rest == "", rest)
+		case "trash": ask_trash(strings.concatenate({app.root, "/", rest}, context.temp_allocator))
+		case "rename": open_palette(.Rename, strings.concatenate({app.root, "/", rest}, context.temp_allocator))
+		case "restart": // quit and start again with the same folder
+			app_shutdown()
+			for len(app.tabs) > 0 do close_tab(len(app.tabs) - 1, remember = false)
+			clear(&app.expanded)
+			session_load()
+		case "expect-cursor":
+			b := active_buffer()
+			check(n, "cursor", fmt.tprintf("%d tabs, byte %d", len(app.tabs), b.cursor), rest, &failed)
+		case "stage": git_op("Stage", {"add", "-A", "--", rest})
+		case "unstage": git_op("Unstage", {"reset", "-q", "--", rest})
+		case "changes": // open the diff of a changed file
+			for c in app.status.changes do if c.path == rest do open_change(c, c.y == ' ')
+		case "sleep": time.sleep(time.Duration(parse_uint(rest)) * time.Millisecond)
+		case "sh":
+			out, ok := run(app.root, {"/bin/sh", "-c", rest}, true)
+			if !ok {
+				failed += 1
+				fmt.printfln("FAIL line %d: sh %s\n%s", n, rest, string(out))
+			}
+			app.disk_files, app.disk_git = true, true
+		case "wait": settle()
+		case "expect": check(n, "text", string(active_buffer().text[:]), unescape(rest), &failed)
+		case "expect-sel":
+			lo, hi := selection(active_buffer())
+			check(n, "selection", string(active_buffer().text[lo:hi]), unescape(rest), &failed)
+		case "expect-file":
+			name, _, want := strings.partition(rest, " ")
+			got, _ := os.read_entire_file(strings.concatenate({app.root, "/", name}), context.allocator)
+			want, _ = strings.replace_all(want, `\r`, "\r")
+			check(n, name, string(got), unescape(want), &failed)
+		case "expect-tab": check(n, "tab", base_name(active_buffer() != nil ? active_buffer().path : app.tabs[app.active].diff.path), rest, &failed)
+		case "expect-state": check(n, "state", fmt.tprintf("changes=%d ahead=%d hits=%d notice=%s", len(app.status.changes), app.status.ahead, app.results == nil ? 0 : app.results.hit_count, app.notice), rest, &failed)
+		case "expect-diff": // l:r pairs, * marks a change
+			d := app.tabs[app.active].diff
+			sb := strings.builder_make()
+			for r, i in d.rows do fmt.sbprintf(&sb, "%s%d:%d%s", i > 0 ? " " : "", r.l, r.r, d.changed[i] ? "*" : "")
+			check(n, "diff", strings.to_string(sb), rest, &failed)
+		case "bench": // average time to build and render a frame
+			settle()
+			frame_build()
+			t := time.tick_now()
+			for _ in 0 ..< 200 do frame_build()
+			build := time.duration_milliseconds(time.tick_since(t))/200
+			w, h := int(gfx.size.x*gfx.scale), int(gfx.size.y*gfx.scale)
+			px := make([]u32, w*h)
+			t = time.tick_now()
+			for _ in 0 ..< 100 do gfx_draw(raw_data(px), w, w, h)
+			draw := time.duration_milliseconds(time.tick_since(t))/100
+			delete(px)
+			fmt.printfln("%s: frame build %.3f ms, %d quads, draw %.2f ms", rest, build, gfx.quad_count, draw)
+		case "shot":
+			settle()
+			screenshot(rest)
+		case:
+			fatal(fmt.tprintf("line %d: unknown command %s", n, cmd))
+		}
+		free_all(context.temp_allocator)
+	}
+	fmt.println(failed == 0 ? "ok" : fmt.tprintf("%d failed", failed))
+	os.exit(failed == 0 ? 0 : 1)
+}
+
+screenshot :: proc(path: string) {
+	NS.scoped_autoreleasepool()
+	w, h := int(gfx.size.x*gfx.scale), int(gfx.size.y*gfx.scale)
+	px := make([]u32, w*h)
+	defer delete(px)
+	gfx_draw(raw_data(px), w, w, h)
+	rgb := make([][3]u8, w*h)
+	defer delete(rgb)
+	for p, i in px do rgb[i] = {u8(p >> 16), u8(p >> 8), u8(p)}
+	// image.pixels_to_image does not compile in this Odin nightly
+	raw := runtime.Raw_Dynamic_Array{raw_data(rgb), len(rgb)*3, len(rgb)*3, runtime.nil_allocator()}
+	img := image.Image{width = w, height = h, channels = 3, depth = 8}
+	img.pixels = transmute([dynamic]u8)raw
+	if err := png.save_to_file(path, &img); err != nil do fmt.println("screenshot failed:", err)
+}

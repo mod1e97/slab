@@ -871,14 +871,15 @@ repo_free :: proc(r: ^Repo) {
 repos_scan :: proc() {
 	paths := make([dynamic]string, context.temp_allocator)
 	app.multi = false
-	if repo := find_repo(app.root); repo != "" do append(&paths, repo)
-	else if app.root != "" {
+	if app.root != "" && !os.exists(strings.concatenate({app.root, "/.git"}, context.temp_allocator)) {
 		for e in read_dir(app.root, context.temp_allocator) do if e.dir {
 			path := strings.concatenate({app.root, "/", e.name}, context.temp_allocator)
 			if os.exists(strings.concatenate({path, "/.git"}, context.temp_allocator)) do append(&paths, path)
 		}
 		app.multi = len(paths) > 0
 	}
+	// Last, because a folder of repositories can itself be inside a repository, which ignores it.
+	if !app.multi do if repo := find_repo(app.root); repo != "" do append(&paths, repo)
 	same := len(paths) == len(app.repos)
 	if same do for r, i in app.repos do if r.path != paths[i] do same = false
 	if same do return

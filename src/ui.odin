@@ -50,6 +50,7 @@ hot :: proc(r: Rect) -> bool {return inside(intersect(r, gfx.clip), input.mouse)
 clicked :: proc(r: Rect) -> bool {return input.pressed && app.drag == nil && hot(r)}
 
 ui :: proc() {
+	follow_tab()
 	if !input.down do app.drag = nil
 	w, h := gfx.size.x, gfx.size.y
 	fill({0, 0, w, h}, C_EDITOR)
@@ -62,6 +63,10 @@ ui :: proc() {
 	side_w := app.side_hidden ? 0 : min(app.side_w, w - 200)
 	fill({0, 0, w, TITLE_H}, C_PANEL)
 	title := app.root == "" ? "slab" : base_name(app.root)
+	if app.multi {
+		title = base_name(app.git.path)
+		if app.git.status != nil do title = fmt.tprintf("%s — %s", title, app.git.status.branch)
+	}
 	text(FONT_UI, title, w*0.5 - text_width(FONT_UI, title)*0.5, 0, TITLE_H, C_DIM)
 	toggle := Rect{w - 36, 0, 28, TITLE_H}
 	icon("sidebar.right", toggle, hot(toggle) ? C_BRIGHT : C_DIM, 13)
@@ -269,12 +274,25 @@ file_icon :: proc(name: string, r: Rect) { // a small colored letter pair says m
 
 // --- tabs, status bar, notices
 
+// Files with the same name in different repositories also show the repository.
+tab_repo :: proc(tab: Tab) -> string {
+	if !app.multi do return ""
+	path := tab.buf != nil ? tab.buf.path : tab.diff.path
+	for t in app.tabs {
+		other := t.buf != nil ? t.buf.path : t.diff.path
+		if base_name(other) != base_name(path) do continue
+		if r := repo_of(path); r != nil && r != repo_of(other) do return base_name(r.path)
+	}
+	return ""
+}
+
 tabs_ui :: proc(r: Rect) {
 	fill(r, C_PANEL)
 	fill({r.x, r.y + r.h - 1, r.w, 1}, C_BORDER)
 	width :: proc(t: Tab) -> f32 {
 		name := t.buf != nil ? base_name(t.buf.path) : fmt.tprintf("%s (%s)", base_name(t.diff.path), t.diff.label)
-		return math.round(text_width(FONT_UI, name)) + 64
+		repo := tab_repo(t)
+		return math.round(text_width(FONT_UI, name) + (repo == "" ? 0 : text_width(FONT_SMALL, repo) + 8)) + 64
 	}
 	total: f32
 	for t, i in app.tabs {
@@ -303,7 +321,8 @@ tabs_ui :: proc(r: Rect) {
 		color := mark_color(mark_of(path), on ? C_BRIGHT : C_DIM)
 		if t.preview do color.a = 190
 		name := t.buf != nil ? base_name(path) : fmt.tprintf("%s (%s)", base_name(path), t.diff.label)
-		text(FONT_UI, name, tr.x + 32, tr.y, tr.h, color)
+		end := text(FONT_UI, name, tr.x + 32, tr.y, tr.h, color)
+		if repo := tab_repo(t); repo != "" do text(FONT_SMALL, repo, end + 8, tr.y, tr.h, C_DIM)
 		cr := Rect{tr.x + tr.w - 27, tr.y + 8, 19, 19}
 		if t.buf != nil && t.buf.dirty && !hot(cr) do fill({cr.x + 6, cr.y + 6, 8, 8}, C_TEXT, 4)
 		else if on || hot(tr) {
@@ -319,6 +338,7 @@ tabs_ui :: proc(r: Rect) {
 		}
 		if clicked(tr) {
 			app.active = i
+			app.seen_tab = nil
 			app.focus = .Editor
 			if input.clicks == 2 do app.tabs[i].preview = false
 		}
@@ -327,7 +347,8 @@ tabs_ui :: proc(r: Rect) {
 }
 
 welcome_ui :: proc(r: Rect) {
-	lines := app.root == "" ? []string{"Open a folder    ⌘O"} : []string{"Go to file    ⌘P", "Search in files    ⇧⌘F", "Source control    ⌃⇧G", "Toggle sidebar    ⌘B"}
+	lines := app.root == "" ? []string{"Open a folder    ⌘O"} : []string{"Go to file    ⌘P", "Search in files    ⇧⌘F", "Source control    ⌃⇧G", "Toggle sidebar    ⌘B", "Switch repository    ⌘R"}
+	if app.root != "" && !app.multi do lines = lines[:4]
 	y := r.y + r.h*0.5 - f32(len(lines))*14
 	for s in lines {
 		text(FONT_UI, s, r.x + r.w*0.5 - text_width(FONT_UI, s)*0.5, y, 28, C_DIM)
@@ -347,7 +368,13 @@ status_ui :: proc(r: Rect) {
 		text(FONT_SMALL, s, x + 7, r.y, r.h, hot(b) ? C_BRIGHT : C_DIM)
 		return x + w, clicked(b)
 	}
-	if s := app.status; s != nil {
+	if app.multi {
+		hit: bool
+		x, hit = item(base_name(app.git.path), x - 7, r)
+		if hit do open_palette(.Repos)
+		x += 7
+	}
+	if s := app.git.status; s != nil {
 		icon("arrow.triangle.branch", {x, r.y, 14, r.h}, C_DIM, 10)
 		hit: bool
 		x, hit = item(s.branch, x + 12, r)
@@ -443,7 +470,7 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 		text(FONT_UI, s, r.x + (r.w - text_width(FONT_UI, s))*0.5, r.y, r.h, C_DIM)
 		return
 	}
-	crumbs := app.root != "" && strings.has_prefix(b.path, app.root) ? b.path[len(app.root) + 1:] : b.path
+	crumbs := under(b.path, app.root) ? b.path[len(app.root) + 1:] : b.path
 	nice, _ := strings.replace_all(crumbs, "/", "  ›  ", context.temp_allocator)
 	text(FONT_SMALL, nice, r.x + 16, r.y, 22, C_DIM, r.x + r.w - 16)
 	r.y += 22
@@ -738,7 +765,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 	changes := 0
 	for c, i in d.changed do if c && (i == 0 || !d.changed[i - 1]) do changes += 1
 	head := Rect{r.x, r.y, r.w, 28}
-	rel := strings.has_prefix(d.path, app.repo) ? d.path[len(app.repo) + 1:] : d.path
+	rel := under(d.path, app.multi ? app.root : d.repo) ? d.path[len(app.multi ? app.root : d.repo) + 1:] : d.path
 	text(FONT_SMALL, fmt.tprintf("%s   %s   %d change%s", rel, d.label, changes, changes == 1 ? "" : "s"), r.x + 16, r.y, 28, C_DIM, r.x + r.w - 110)
 	jump := 0
 	if icon_button("chevron.up", {r.x + r.w - 92, r.y + 3, 24, 22}, 11) do jump = -1
@@ -852,8 +879,8 @@ side_ui :: proc(r: Rect) {
 		on := app.view == v
 		icon(name, b, on || hot(b) ? C_BRIGHT : C_DIM, 14)
 		if on do fill({b.x + 6, b.y + b.h - 2, b.w - 12, 2}, C_ACCENT)
-		if v == .Git && app.status != nil && len(app.status.changes) > 0 {
-			s := fmt.tprint(min(len(app.status.changes), 999))
+		if v == .Git && app.git.status != nil && len(app.git.status.changes) > 0 {
+			s := fmt.tprint(min(len(app.git.status.changes), 999))
 			w := max(text_width(FONT_TAG, s) + 7, 14)
 			fill({b.x + 22, b.y + 17, w, 13}, C_BUTTON_HOT, 6)
 			text(FONT_TAG, s, b.x + 22 + (w - text_width(FONT_TAG, s))*0.5, b.y + 17, 13, C_BRIGHT)
@@ -886,8 +913,8 @@ tree_ui :: proc(r: Rect) {
 	}
 	head := Rect{r.x, r.y, r.w, 26}
 	section(strings.to_upper(base_name(app.root), context.temp_allocator), head)
-	if icon_button("doc.badge.plus", {r.x + r.w - 82, r.y + 2, 24, 22}, 12) do open_palette(.New_File, app.root)
-	if icon_button("folder.badge.plus", {r.x + r.w - 56, r.y + 2, 24, 22}, 12) do open_palette(.New_Folder, app.root)
+	if icon_button("doc.badge.plus", {r.x + r.w - 82, r.y + 2, 24, 22}, 12) do open_palette(.New_File, base_dir())
+	if icon_button("folder.badge.plus", {r.x + r.w - 56, r.y + 2, 24, 22}, 12) do open_palette(.New_Folder, base_dir())
 	if icon_button("rectangle.compress.vertical", {r.x + r.w - 30, r.y + 2, 24, 22}, 11) {
 		for k in app.expanded do delete(k)
 		clear(&app.expanded)
@@ -900,12 +927,14 @@ tree_ui :: proc(r: Rect) {
 		t := app.tabs[app.active]
 		open_path = t.buf != nil ? t.buf.path : t.diff.path
 	}
-	if app.tree_reveal {
-		app.tree_reveal = false
-		for row, i in app.tree do if row.path == open_path {
+	if app.tree_reveal != "" {
+		for row, i in app.tree do if row.path == app.tree_reveal {
 			y := f32(i)*ROW_H
-			if y < app.tree_scroll || y > app.tree_scroll + list.h - ROW_H do app.tree_scroll = y - list.h*0.4
+			if app.multi && repo_find(row.path) != nil do app.tree_scroll = y // its files are below it
+			else if y < app.tree_scroll || y > app.tree_scroll + list.h - ROW_H do app.tree_scroll = y - list.h*0.4
 		}
+		delete(app.tree_reveal)
+		app.tree_reveal = ""
 	}
 	content := f32(len(app.tree))*ROW_H + 40
 	scroll_y(list, &app.tree_scroll, content)
@@ -928,7 +957,17 @@ tree_ui :: proc(r: Rect) {
 			else do text(FONT_TAG, letter(mark), right - 8, rr.y, rr.h, color)
 			right -= 16
 		}
-		text(FONT_UI, row.name, x + 21, rr.y, rr.h, mark_color(mark, C_TEXT), right)
+		color := mark_color(mark, C_TEXT)
+		if app.multi && row.depth == 0 do if repo := repo_find(row.path); repo != nil {
+			if repo == app.git do color = C_BRIGHT
+			if n := change_count(repo); n > 0 {
+				count := fmt.tprint(n)
+				right -= text_width(FONT_SMALL, count)
+				text(FONT_SMALL, count, right, rr.y, rr.h, mark_color('M', C_DIM))
+				right -= 8
+			}
+		}
+		text(FONT_UI, row.name, x + 21, rr.y, rr.h, color, right)
 		if input.right_pressed && hot(rr) do target = row.path
 		if clicked(rr) {
 			if row.dir do toggle = row.path
@@ -953,7 +992,18 @@ REPLACE_ICON :: "arrow.2.squarepath"
 
 search_ui :: proc(r: Rect) {
 	section("SEARCH", {r.x, r.y, r.w, 26})
-	field_ui(&app.search, {r.x + 10, r.y + 28, r.w - 50, 28}, .Search, "Search in files")
+	hint := "Search in files"
+	if app.multi {
+		hint = app.search_all ? "Search in all repositories" : fmt.tprintf("Search in %s", base_name(app.git.path))
+		all := Rect{r.x + r.w - 84, r.y + 3, 74, 20}
+		if app.search_all || hot(all) do fill(all, app.search_all ? C_BUTTON : C_SELECTED, 4)
+		text(FONT_SMALL, "All repos", all.x + (all.w - text_width(FONT_SMALL, "All repos"))*0.5, all.y, all.h, app.search_all || hot(all) ? C_BRIGHT : C_DIM)
+		if clicked(all) {
+			app.search_all = !app.search_all
+			start_search()
+		}
+	}
+	field_ui(&app.search, {r.x + 10, r.y + 28, r.w - 50, 28}, .Search, hint)
 	if icon_button("textformat", {r.x + r.w - 34, r.y + 30, 24, 24}, 12, app.match_case) {
 		app.match_case = !app.match_case
 		start_search()
@@ -963,6 +1013,7 @@ search_ui :: proc(r: Rect) {
 	if app.results != nil {
 		n := app.results.hit_count
 		info = n == 0 ? "No results" : fmt.tprintf("%d%s results in %d files", n, n >= MAX_HITS ? "+" : "", len(app.results.hits))
+		if app.multi do info = fmt.tprintf("%s in %s", info, len(app.results.names) > 0 ? "all repos" : base_name(app.results.repo))
 	}
 	if app.searching && app.results == nil do info = "Searching…"
 	text(FONT_SMALL, info, r.x + 12, r.y + 94, 22, C_DIM, r.x + r.w - 100)
@@ -1020,28 +1071,38 @@ search_ui :: proc(r: Rect) {
 			fill({x0, rr.y + 3, text_width(FONT_UI, h.text[h.at:h.at + h.len]), rr.h - 6}, C_MATCH, 2)
 			text(FONT_UI, h.text, x, rr.y, rr.h, C_TEXT, right)
 			if clicked(rr) {
-				path := strings.concatenate({app.root, "/", f.path}, context.temp_allocator)
+				path := strings.concatenate({app.results.repo, "/", f.path}, context.temp_allocator)
 				if b := open_file(path, preview = input.clicks < 2); b != nil do go_to(b, h.line, h.col, h.len)
 			}
 		}
 	}
 	scrollbar(list, &app.search_scroll, content)
+	all := app.search_all // opening a result may switch repositories, which is no reason to narrow the search
+	follow_tab()
+	app.search_all = all
 }
 
 // --- source control
 
 git_ui :: proc(r: Rect) {
-	if app.repo == "" {
+	r := r
+	if app.git.path == "" {
 		text(FONT_UI, "This folder is not a git repository.", r.x + 14, r.y + 8, 24, C_DIM, r.x + r.w - 10)
 		return
 	}
-	section("SOURCE CONTROL", {r.x, r.y, r.w, 26})
+	if app.multi {
+		head := Rect{r.x, r.y, r.w - 34, 26}
+		end := text(FONT_UI, base_name(app.git.path), r.x + 12, r.y, 26, C_BRIGHT, head.x + head.w - 24)
+		icon("chevron.down", {end + 6, r.y, 12, 26}, hot(head) ? C_BRIGHT : C_DIM, 9)
+		if clicked(head) do open_palette(.Repos)
+		others_ui(&r)
+	} else do section("SOURCE CONTROL", {r.x, r.y, r.w, 26})
 	if icon_button("arrow.clockwise", {r.x + r.w - 30, r.y + 2, 24, 22}, 11) {
-		if app.status != nil && app.status.upstream != "" do git_op("Fetch", {"fetch"})
-		refresh_git()
+		if app.git.status != nil && app.git.status.upstream != "" do git_op("Fetch", {"fetch"})
+		refresh_git(app.git)
 	}
-	if app.status == nil do return
-	st := app.status
+	if app.git.status == nil do return
+	st := app.git.status
 	y := r.y + 28
 	lines := clamp(len(app.commit.lines), 1, 8)
 	fh := f32(lines)*18 + 10
@@ -1053,7 +1114,7 @@ git_ui :: proc(r: Rect) {
 	switch {
 	case !idle && app.op_running != "Fetch": button(fmt.tprintf("%s…", app.op_running), br, false)
 	case len(st.changes) > 0: if button("✓ Commit", br, idle) do commit_now()
-	case st.upstream == "" && st.branch != "" && app.log != nil && !strings.contains(st.branch, " "): if button("Publish Branch", br, idle) do sync_now()
+	case st.upstream == "" && st.branch != "" && app.git.log != nil && !strings.contains(st.branch, " "): if button("Publish Branch", br, idle) do sync_now()
 	case st.ahead + st.behind > 0:
 		if button(fmt.tprintf("Sync Changes  %s%s", st.behind > 0 ? fmt.tprintf("%d↓ ", st.behind) : "", st.ahead > 0 ? fmt.tprintf("%d↑", st.ahead) : ""), br, idle) do sync_now()
 	case: button("✓ Commit", br, false)
@@ -1150,21 +1211,50 @@ git_ui :: proc(r: Rect) {
 	if on_split do fill({r.x, y - 1, r.w, 3}, C_ACCENT)
 }
 
+// The other repositories with changes, at the bottom of the panel. Takes its room from r.
+others_ui :: proc(r: ^Rect) {
+	n := 0
+	for o in app.repos do if o != app.git && change_count(o) > 0 do n += 1
+	if n == 0 do return
+	h := f32(min(n, 6))*ROW_H + 30
+	if r.h < h + 300 do return
+	r.h -= h
+	y := r.y + r.h
+	fill({r.x, y, r.w, 1}, C_BORDER)
+	section("ALSO CHANGED", {r.x, y + 1, r.w, 25})
+	list := Rect{r.x, y + 26, r.w, h - 30}
+	old := push_clip(list); defer gfx.clip = old
+	scroll_y(list, &app.others_scroll, f32(n)*ROW_H)
+	row := Rect{list.x, list.y - app.others_scroll, list.w, ROW_H}
+	pick: ^Repo
+	for o in app.repos do if o != app.git && change_count(o) > 0 {
+		if hot(row) do fill(row, C_HOVER)
+		count := fmt.tprint(change_count(o))
+		cx := row.x + row.w - 16 - text_width(FONT_SMALL, count)
+		text(FONT_UI, base_name(o.path), row.x + 12, row.y, row.h, C_TEXT, cx - 8)
+		text(FONT_SMALL, count, cx, row.y, row.h, mark_color('M', C_DIM))
+		if clicked(row) do pick = o
+		row.y += ROW_H
+	}
+	scrollbar(list, &app.others_scroll, f32(n)*ROW_H)
+	if pick != nil do set_repo(pick)
+}
+
 graph_ui :: proc(r: Rect) {
-	if app.log == nil do return
+	if app.git.log == nil do return
 	old := push_clip(r); defer gfx.clip = old
 	rows := 0
-	for c in app.log.commits do rows += 1 + (c.open && c.files != nil ? len(c.files.changes) : 0)
+	for c in app.git.log.commits do rows += 1 + (c.open && c.files != nil ? len(c.files.changes) : 0)
 	content := f32(rows)*ROW_H + 20
 	scroll_y(r, &app.log_scroll, content)
-	if len(app.log.commits) == app.log_limit && app.log_scroll > content - r.h - 400 && !app.log_running {
-		app.log_limit *= 2
-		refresh_log()
+	if len(app.git.log.commits) == app.git.log_limit && app.log_scroll > content - r.h - 400 && !app.git.log_running {
+		app.git.log_limit *= 2
+		refresh_git(app.git)
 	}
 	STEP :: 11
 	lane_x :: proc(r: Rect, lane: int) -> f32 {return r.x + 16 + f32(lane)*STEP}
 	y := r.y - app.log_scroll
-	for &c in app.log.commits {
+	for &c in app.git.log.commits {
 		rr := Rect{r.x, y, r.w, ROW_H}
 		files := c.open && c.files != nil ? len(c.files.changes) : 0
 		y += f32(1 + files)*ROW_H
@@ -1223,7 +1313,7 @@ graph_ui :: proc(r: Rect) {
 		if clicked(rr) {
 			c.open = !c.open
 			if c.open && c.files == nil {
-				j := job_make(.Commit_Files)
+				j := job_make(.Commit_Files, app.git.path)
 				j.text = strings.clone(c.hash)
 				job_start(j)
 			}
@@ -1261,7 +1351,7 @@ tip_ui :: proc(row: Rect) {
 palette_ui :: proc() {
 	if app.pal_dirty do palette_update()
 	w := min(f32(620), gfx.size.x - 40)
-	list_mode := app.pal_mode == .Files || app.pal_mode == .Branches
+	list_mode := app.pal_mode == .Files || app.pal_mode == .Branches || app.pal_mode == .Repos
 	SHOWN :: 14
 	rows := list_mode ? min(len(app.pal_items), SHOWN) : 0
 	p := Rect{(gfx.size.x - w)*0.5, 6, w, 44 + (rows > 0 ? f32(rows)*24 + 6 : 0)}
@@ -1270,7 +1360,8 @@ palette_ui :: proc() {
 	hint := ""
 	switch app.pal_mode {
 	case .None:
-	case .Files: hint = app.files == nil && app.root != "" ? "Listing files…" : "Go to file, or :line"
+	case .Files: hint = app.files == nil && app.root != "" ? "Listing files…" : app.multi ? fmt.tprintf("Go to file in %s, or :line", base_name(app.git.path)) : "Go to file, or :line"
+	case .Repos: hint = "Switch to a repository"
 	case .Branches: hint = "Switch to a branch, or type a new name"
 	case .New_File: hint = fmt.tprintf("New file in %s", base_name(app.pal_path))
 	case .New_Folder: hint = fmt.tprintf("New folder in %s", base_name(app.pal_path))
@@ -1293,6 +1384,9 @@ palette_ui :: proc() {
 				file_icon(base_name(item.label), {rr.x + 6, rr.y, 18, rr.h})
 				end := text(FONT_UI, base_name(item.label), rr.x + 30, rr.y, rr.h, C_BRIGHT, rr.x + rr.w - 10)
 				text(FONT_SMALL, dir_name(item.label), end + 10, rr.y, rr.h, C_DIM, rr.x + rr.w - 10)
+			} else if app.pal_mode == .Repos {
+				end := text(FONT_UI, item.label, rr.x + 12, rr.y, rr.h, C_BRIGHT, rr.x + rr.w - 10)
+				if s := item.repo.status; s != nil do text(FONT_SMALL, len(s.changes) == 0 ? s.branch : fmt.tprintf("%s, %d changed", s.branch, len(s.changes)), end + 10, rr.y, rr.h, C_DIM, rr.x + rr.w - 10)
 			} else do text(FONT_UI, item.label, rr.x + 12, rr.y, rr.h, C_BRIGHT, rr.x + rr.w - 10)
 			if clicked(rr) do pick = i
 		}

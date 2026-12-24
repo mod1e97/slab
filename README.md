@@ -31,6 +31,7 @@ Needs macOS 14 or later (only tried on Apple silicon), [Odin](https://odin-lang.
 | | |
 |---|---|
 | ⌘P, ⌃G | go to file, go to line |
+| ⌘R | switch repository, when the folder holds several |
 | ⌘O, ⌘N | open folder or file, new file (`a/b/c.ts` makes the folders) |
 | ⌘F, ⌘G, ⇧⌘G | find, next, previous |
 | ⇧⌘F, ⇧⌘E, ⌃⇧G | search, files, source control |
@@ -38,6 +39,15 @@ Needs macOS 14 or later (only tried on Apple silicon), [Odin](https://odin-lang.
 | ⌘W, ⇧⌘T, ⌘1–9 | close tab, reopen, switch |
 | ⌘B, ⌘+, ⌘−, ⌘0 | sidebar, zoom |
 | ⌘↩ | commit (in the message box; commits everything if nothing is staged) |
+
+### Several repositories
+
+Open a folder that holds repositories, such as `~/code`, and they are all in one window. One of them is current: the one
+of the tab you click, or the one you pick with ⌘R. Source control, ⌘P and search are about that one. ⌘P looks in the
+others when it finds nothing, "All repos" in the search panel searches everywhere, and source control lists the other
+repositories with changes at the bottom. Only repositories directly inside the folder count.
+
+## Good to know
 
 Files save themselves a second after the last edit. If a file also changed on disk, slab does not overwrite it.
 

@@ -1,0 +1,162 @@
+# a folder with several repositories: shop, shop-api, site
+expect-repo shop
+expect-counts shop=0 shop-api=1 site=2
+
+# the current repository follows the tab, also when the name of one starts with that of another
+open shop-api/README.md
+wait
+expect-repo shop-api
+expect-state changes=1 ahead=0 hits=0 notice=
+open shop/README.md
+wait
+expect-repo shop
+expect-state changes=0 ahead=0 hits=0 notice=
+
+# ⌘R: the last used first, then those with changes; return goes back and forth, tabs stay
+key cmd+r
+expect-list shop-api site
+key enter
+wait
+expect-repo shop-api
+expect-tab README.md
+key cmd+r
+expect-list shop site
+type sit
+wait
+expect-list site
+key enter
+wait
+expect-repo site
+expect-state changes=2 ahead=0 hits=0 notice=
+# clicking the tab that is already open returns to its repository
+click 200 50
+expect-repo shop
+
+# every repository keeps its own message, a commit goes to the right one and clears only that
+message for shop
+key cmd+r
+type api
+key enter
+expect-message 
+message Change the readme
+key cmd+r
+type sit
+key enter
+message for site
+commit
+key cmd+r
+key enter
+expect-repo shop-api
+expect-message Change the readme
+wait
+expect-counts shop=0 shop-api=1 site=0
+expect-message Change the readme
+sh test "$(git -C site log -1 --format=%s)" = "for site"
+commit
+wait
+expect-message 
+expect-counts shop=0 shop-api=0 site=0
+expect-state changes=0 ahead=1 hits=0 notice=
+key cmd+r
+type shop
+key enter
+expect-repo shop
+expect-message for shop
+
+# ⌘P: the current repository, and the others only if it has nothing
+key cmd+p
+type index
+wait
+expect-list src/index.ts
+key esc
+key cmd+p
+type onlynothing
+wait
+expect-list 
+key esc
+key cmd+p
+type site.ts
+wait
+expect-list site/src/site.ts site/src/index.ts
+key enter
+wait
+expect-tab site.ts
+expect-repo site
+
+# search: one repository, then all; results stay when one is opened elsewhere
+key cmd+shift+h
+type needle
+wait
+expect-found src/index.ts
+click -47 78
+wait
+expect-found shop-api/src/index.ts shop/src/index.ts site/src/index.ts
+expect-state changes=0 ahead=1 hits=3 notice=
+click -200 220
+wait
+expect-repo shop-api
+expect-found shop-api/src/index.ts shop/src/index.ts site/src/index.ts
+key cmd+shift+h
+type pin
+confirm no
+key cmd+enter
+wait
+expect-file site/src/index.ts needle in site\n
+confirm yes
+key cmd+enter
+wait
+expect-file shop/src/index.ts pin in shop\n
+expect-file shop-api/src/index.ts pin in shop-api\n
+expect-file site/src/index.ts pin in site\n
+expect-file notes/todo.md needle in notes\n
+expect-counts shop=1 shop-api=1 site=1
+
+# switching narrows the search again, and Replace All touches only that repository
+key cmd+r
+type sit
+key enter
+key cmd+shift+f
+key cmd+a
+type pin
+wait
+expect-found src/index.ts
+key tab
+key cmd+a
+type pen
+key cmd+enter
+wait
+expect-file site/src/index.ts pen in site\n
+expect-file shop/src/index.ts pin in shop\n
+
+# diffs of the same path in two repositories are two tabs
+changes src/index.ts
+wait
+expect-diff 0:0*
+key cmd+r
+type api
+key enter
+wait
+changes src/index.ts
+wait
+expect-diff 0:0*
+expect-repo shop-api
+
+# the current repository survives a restart, even if the open tab is from another
+key cmd+r
+type sit
+key enter
+restart
+wait
+expect-repo site
+key cmd+r
+expect-list shop-api shop
+key esc
+
+# repositories that come and go
+sh git init -q later; echo x > later/x.txt
+wait
+expect-counts later=1 shop=1 shop-api=1 site=1
+expect-repo site
+sh rm -rf later ../gone; mv site ../gone
+wait
+expect-counts shop=1 shop-api=1

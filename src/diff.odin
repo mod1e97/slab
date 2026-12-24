@@ -11,6 +11,7 @@ Diff_Side :: struct {
 }
 Diff :: struct {
 	path:    string, // absolute path of the file, for "open file"
+	repo:    string,
 	label:   string, // "Working Tree", "Index", short hash
 	key:     string, // identifies the tab
 	side:    [2]Diff_Side,
@@ -34,6 +35,7 @@ diff_free :: proc(d: ^Diff) {
 		delete(s.nest)
 	}
 	delete(d.path)
+	delete(d.repo)
 	delete(d.label)
 	delete(d.key)
 	delete(d.args[0])

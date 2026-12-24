@@ -42,7 +42,8 @@ Job :: struct {
 	kind:      Job_Kind,
 	gen:       int,
 	arena:     virtual.Arena,
-	repo:      string,
+	repo:      string, // the folder it runs in
+	names:     []string, // for Files and Search: only these folders in it, each a repository
 	text:      string, // search needle, commit hash, file path
 	match_case: bool,
 	n:         int,
@@ -72,12 +73,12 @@ jobs: struct {
 	search_gen: int, // atomic, older searches stop
 }
 
-job_make :: proc(kind: Job_Kind) -> ^Job {
+job_make :: proc(kind: Job_Kind, repo: string) -> ^Job {
 	j := new(Job)
 	j.kind = kind
 	_ = virtual.arena_init_growing(&j.arena)
 	a := virtual.arena_allocator(&j.arena)
-	j.repo = strings.clone(app.repo, a)
+	j.repo = strings.clone(repo, a)
 	j.ops.allocator = a
 	j.changes.allocator = a
 	j.marks.allocator = a
@@ -367,26 +368,52 @@ less_nocase :: proc(a, b: string) -> bool {
 	return len(a) < len(b)
 }
 
-list_files :: proc(j: ^Job) { // j.repo holds the folder here
-	if out, ok := git(j.repo, "ls-files", "-z", "-co", "--exclude-standard", "--deduplicate"); ok {
-		for len(out) > 0 {
-			n := strings.index_byte(out, 0)
-			if n < 0 do break
-			append(&j.files, out[:n])
-			out = out[n + 1:]
+list_files :: proc(j: ^Job) {
+	list :: proc(j: ^Job, name: string, files: ^[dynamic]string) { // paths start with the name, if there is one
+		dir := name == "" ? j.repo : strings.concatenate({j.repo, "/", name})
+		if out, ok := git(dir, "ls-files", "-z", "-co", "--exclude-standard", "--deduplicate"); ok {
+			for len(out) > 0 {
+				n := strings.index_byte(out, 0)
+				if n < 0 do break
+				append(files, name == "" ? out[:n] : strings.concatenate({name, "/", out[:n]}))
+				out = out[n + 1:]
+			}
+			return
 		}
+		walk :: proc(j: ^Job, rel: string, files: ^[dynamic]string, depth: int) {
+			full := rel == "" ? j.repo : strings.concatenate({j.repo, "/", rel})
+			for e in read_dir(full) {
+				if len(files) > 100_000 do return
+				path := rel == "" ? e.name : strings.concatenate({rel, "/", e.name})
+				if !e.dir do append(files, path)
+				else if e.name[0] != '.' && e.name != "node_modules" && depth < 20 do walk(j, path, files, depth + 1)
+			}
+		}
+		walk(j, name, files, 0)
+	}
+	if len(j.names) == 0 {
+		list(j, "", &j.files)
 		return
 	}
-	walk :: proc(j: ^Job, rel: string, depth: int) {
-		full := rel == "" ? j.repo : strings.concatenate({j.repo, "/", rel})
-		for e in read_dir(full) {
-			if len(j.files) > 100_000 do return
-			path := rel == "" ? e.name : strings.concatenate({rel, "/", e.name})
-			if !e.dir do append(&j.files, path)
-			else if e.name[0] != '.' && e.name != "node_modules" && depth < 20 do walk(j, path, depth + 1)
+	// starting git takes longer than the listing, so ask several at once
+	Shared :: struct {j: ^Job, next: int, lists: [][dynamic]string}
+	s := Shared{j = j, lists = make([][dynamic]string, len(j.names))}
+	workers: [6]^thread.Thread
+	for &w in workers do w = thread.create_and_start_with_poly_data(&s, proc(s: ^Shared) {
+		context.allocator = virtual.arena_allocator(&s.j.arena)
+		for {
+			i := sync.atomic_add(&s.next, 1)
+			if i >= len(s.lists) do return
+			if s.j.kind == .Search && sync.atomic_load(&jobs.search_gen) != s.j.gen do return
+			s.lists[i] = make([dynamic]string)
+			list(s.j, s.j.names[i], &s.lists[i])
 		}
+	})
+	for w in workers {
+		thread.join(w)
+		thread.destroy(w)
 	}
-	walk(j, "", 0)
+	for l in s.lists do append(&j.files, ..l[:])
 }
 
 MAX_HITS :: 5000
@@ -489,24 +516,41 @@ find_all :: proc(text: []u8, needle: string, match_case: bool, hits: ^[dynamic]H
 
 // --- starting jobs from the main thread
 
-refresh_git :: proc(log := true) {
-	if app.repo == "" do return
-	if app.status_running {
-		app.status_again = true
-		app.log_again |= log
-		return
+// Asks for a new status, and a new graph if history may have changed. nil is every repository.
+refresh_git :: proc(only: ^Repo = nil, log := true) {
+	for r in app.repos do if only == nil || r == only {
+		r.stale = true
+		r.stale_log |= log
 	}
-	app.status_running = true
-	job_start(job_make(.Status))
-	if log do refresh_log()
+	repos_pump()
 }
 
-refresh_log :: proc() {
-	if app.repo == "" || app.log_running do return
-	app.log_running = true
-	j := job_make(.Log)
-	j.n = app.log_limit
-	job_start(j)
+// Starts the git jobs that are due: the current repository first, the others a few at a time.
+// Only the current one needs its graph, the others get theirs when they are switched to.
+repos_pump :: proc() {
+	AT_ONCE :: 4
+	running := 0
+	for r in app.repos do if r.running do running += 1
+	start :: proc(r: ^Repo) {
+		r.stale, r.running = false, true
+		job_start(job_make(.Status, r.path))
+	}
+	g := app.git
+	if g.stale && !g.running {
+		start(g)
+		running += 1
+	}
+	if g.stale_log && !g.log_running {
+		g.stale_log, g.log_running = false, true
+		j := job_make(.Log, g.path)
+		j.n = g.log_limit
+		job_start(j)
+	}
+	if g.running && g.status == nil do return
+	for r in app.repos do if r.stale && !r.running && running < AT_ONCE {
+		start(r)
+		running += 1
+	}
 }
 
 // Runs git commands one after the other, stopping at the first failure.
@@ -517,8 +561,8 @@ git_busy :: proc() -> bool { // one command at a time, and never drop one silent
 }
 
 git_op :: proc(what: string, ops: ..[]string) {
-	if app.repo == "" || git_busy() do return
-	j := job_make(.Op)
+	if app.git.path == "" || git_busy() do return
+	j := job_make(.Op, app.git.path)
 	a := virtual.arena_allocator(&j.arena)
 	for op in ops {
 		copy_ := make([]string, len(op) + 1, a)
@@ -532,7 +576,8 @@ git_op :: proc(what: string, ops: ..[]string) {
 	job_start(j)
 }
 
-start_search :: proc() {
+// Searches the current repository or all of them, or the same place as an earlier search.
+start_search :: proc(like: ^Job = nil) {
 	app.search_due = {}
 	gen := sync.atomic_add(&jobs.search_gen, 1) + 1
 	needle := string(app.search.text[:])
@@ -542,10 +587,11 @@ start_search :: proc() {
 		app.searching = false
 		return
 	}
-	j := job_make(.Search)
+	wide := like != nil ? len(like.names) > 0 : app.multi && app.search_all
+	j := job_make(.Search, like != nil ? like.repo : wide ? app.root : base_dir())
 	a := virtual.arena_allocator(&j.arena)
 	j.gen = gen
-	j.repo = strings.clone(app.root, a)
+	if wide do j.names = repo_names(a)
 	j.text = strings.clone(needle, a)
 	j.match_case = app.match_case
 	app.searching = true
@@ -643,11 +689,12 @@ replace_in_files :: proc(only: ^File_Hits = nil, hit: ^Hit = nil) {
 	if count == 0 && failed == 0 do msg = "The files have changed, searching again"
 	notify(msg)
 	app.disk_files = true
-	start_search()
+	refresh_git(len(j.names) > 0 ? nil : repo_of(j.repo), log = false)
+	start_search(j)
 }
 
 load_diff :: proc(d: ^Diff) {
-	j := job_make(.Diff)
+	j := job_make(.Diff, d.repo)
 	a := virtual.arena_allocator(&j.arena)
 	j.text = strings.clone(d.path, a)
 	j.what = strings.clone(d.key, a)
@@ -658,32 +705,29 @@ load_diff :: proc(d: ^Diff) {
 job_finished :: proc(j: ^Job) {
 	jobs.pending -= 1
 	win.redraw = true
-	if j.kind != .Search && j.kind != .Files && j.repo != app.repo { // from a folder that was closed
-		for s in j.sides do delete(s)
-		job_free(j)
-		return
-	}
+	r := repo_find(j.repo)
 	switch j.kind {
 	case .Status:
-		app.status_running = false
-		if j.ok {
-			job_free(app.status)
-			app.status = j
-			for t in app.tabs do if t.diff != nil && t.diff.label != "" && (t.diff.args[1] == "" || strings.has_prefix(t.diff.args[1], ":")) do load_diff(t.diff)
-		} else do job_free(j)
-		if app.status_again {
-			log := app.log_again
-			app.status_again, app.log_again = false, false
-			refresh_git(log)
+		if r == nil { // from a folder that was closed
+			job_free(j)
+			return
 		}
-	case .Log:
-		app.log_running = false
+		r.running = false
 		if !j.ok {
 			job_free(j)
 			return
 		}
-		if app.log != nil { // keep commits expanded
-			for &old in app.log.commits do if old.open && old.files != nil {
+		job_free(r.status)
+		r.status = j
+		for t in app.tabs do if d := t.diff; d != nil && d.repo == r.path && (d.args[1] == "" || strings.has_prefix(d.args[1], ":")) do load_diff(d)
+	case .Log:
+		if r != nil do r.log_running = false
+		if r == nil || !j.ok {
+			job_free(j)
+			return
+		}
+		if r.log != nil { // keep commits expanded
+			for &old in r.log.commits do if old.open && old.files != nil {
 				for &c in j.commits do if c.hash == old.hash {
 					c.files, c.open = old.files, true
 					old.files = nil
@@ -691,16 +735,20 @@ job_finished :: proc(j: ^Job) {
 				}
 			}
 		}
-		job_free(app.log)
-		app.log = j
+		job_free(r.log)
+		r.log = j
 	case .Op:
 		delete(app.op_running)
 		app.op_running = ""
-		if !j.ok && j.what != "Fetch" do notify(j.message)
-		if j.ok && j.what == "Commit" do set_field(&app.commit, "")
+		if !j.ok && j.what != "Fetch" do notify(r == app.git ? j.message : fmt.tprintf("%s: %s", base_name(j.repo), j.message))
+		if j.ok && j.what == "Commit" && r != nil {
+			if r == app.git do set_field(&app.commit, "")
+			delete(r.draft)
+			r.draft = ""
+		}
 		for t in app.tabs do if t.buf != nil do buffer_reload(t.buf)
 		tree_build()
-		refresh_git()
+		if r != nil do refresh_git(r)
 		job_free(j)
 	case .Diff:
 		found := false
@@ -715,20 +763,27 @@ job_finished :: proc(j: ^Job) {
 		if !found do for s in j.sides do delete(s)
 		job_free(j)
 	case .Commit_Files:
-		if app.log != nil do for &c in app.log.commits do if c.hash == j.text && c.files == nil {
+		if r != nil && r.log != nil do for &c in r.log.commits do if c.hash == j.text && c.files == nil {
 			c.files = j
 			return
 		}
 		job_free(j)
 	case .Files:
-		if j.repo != app.root {
+		wide := len(j.names) > 0
+		if j.repo != (wide ? app.root : base_dir()) {
 			job_free(j)
 			return
 		}
-		job_free(app.files)
-		app.files = j
+		if wide do app.all_loading = false
+		list := wide ? &app.all_files : &app.files
+		job_free(list^)
+		list^ = j
 		app.pal_dirty = true
 	case .Branches:
+		if r == nil || r != app.git {
+			job_free(j)
+			return
+		}
 		job_free(app.branches)
 		app.branches = j
 		app.pal_dirty = true
@@ -737,16 +792,158 @@ job_finished :: proc(j: ^Job) {
 			job_free(j)
 			return
 		}
-		if old := app.results; old != nil && old.text == j.text && old.repo == j.repo { // refreshed: keep the place
+		if old := app.results; old != nil && old.text == j.text && old.repo == j.repo && len(old.names) == len(j.names) { // refreshed: keep the place
 			for f in old.hits do if f.closed do for &g in j.hits do if g.path == f.path do g.closed = true
 		} else do app.search_scroll = 0
 		job_free(app.results)
 		app.results = j
 		app.searching = false
 	case .Blame:
+		if b := active_buffer(); b == nil || b.path != j.text || app.blame_key[1] != j.n {
+			job_free(j)
+			return
+		}
 		job_free(app.blame)
 		app.blame = j
 	}
+}
+
+// --- repositories: the one the folder is in, or else all those directly inside it
+
+Repo :: struct {
+	path:         string,
+	status, log:  ^Job,
+	stale, stale_log, running, log_running: bool,
+	log_limit:    int,
+	draft:        string, // commit message, while another repository is current
+	used:         int, // higher is more recent, 0 is never
+	last_fetch:   time.Tick,
+}
+
+no_repo: Repo // current when there is none, so app.git is never nil
+
+under :: proc(path, dir: string) -> bool {
+	return dir != "" && strings.has_prefix(path, dir) && (len(path) == len(dir) || path[len(dir)] == '/')
+}
+
+repo_of :: proc(path: string) -> ^Repo {
+	for r in app.repos do if under(path, r.path) do return r
+	return nil
+}
+
+repo_find :: proc(path: string) -> ^Repo {
+	for r in app.repos do if r.path == path do return r
+	return nil
+}
+
+repo_names :: proc(a: runtime.Allocator) -> []string {
+	names := make([]string, len(app.repos), a)
+	for r, i in app.repos do names[i] = strings.clone(base_name(r.path), a)
+	return names
+}
+
+repos_by_use :: proc() -> []^Repo { // then those with changes, then by name
+	out := slice.clone(app.repos[:], context.temp_allocator)
+	slice.stable_sort_by(out, proc(a, b: ^Repo) -> bool {
+		if a.used != b.used do return a.used > b.used
+		return change_count(a) > 0 && change_count(b) == 0
+	})
+	return out
+}
+
+change_count :: proc(r: ^Repo) -> int {return r.status == nil ? 0 : len(r.status.changes)}
+
+base_dir :: proc() -> string { // what "go to file", search and "new file" are about
+	return app.multi ? app.git.path : app.root
+}
+
+repo_free :: proc(r: ^Repo) {
+	job_free(r.status)
+	job_free(r.log)
+	delete(r.path)
+	delete(r.draft)
+	free(r)
+}
+
+// Finds the repositories again, keeping what is known about those that are still there.
+repos_scan :: proc() {
+	paths := make([dynamic]string, context.temp_allocator)
+	app.multi = false
+	if repo := find_repo(app.root); repo != "" do append(&paths, repo)
+	else if app.root != "" {
+		for e in read_dir(app.root, context.temp_allocator) do if e.dir {
+			path := strings.concatenate({app.root, "/", e.name}, context.temp_allocator)
+			if os.exists(strings.concatenate({path, "/.git"}, context.temp_allocator)) do append(&paths, path)
+		}
+		app.multi = len(paths) > 0
+	}
+	same := len(paths) == len(app.repos)
+	if same do for r, i in app.repos do if r.path != paths[i] do same = false
+	if same do return
+
+	old := slice.clone(app.repos[:], context.temp_allocator)
+	clear(&app.repos)
+	for path in paths {
+		r: ^Repo
+		for &o in old do if o != nil && o.path == path {
+			r = o
+			o = nil
+		}
+		if r == nil {
+			r = new(Repo)
+			r.path = strings.clone(path)
+			r.stale, r.stale_log = true, true
+			r.log_limit = 200
+		}
+		append(&app.repos, r)
+	}
+	for o in old do if o != nil {
+		if o == app.git {
+			app.git = &no_repo
+			set_field(&app.commit, "")
+		}
+		repo_free(o)
+	}
+	app.pal_dirty = true
+	if app.git == &no_repo do app.seen_tab = nil // take the one of the open tab, or the first
+}
+
+set_repo :: proc(r: ^Repo) {
+	if r == app.git do return
+	if app.git != &no_repo {
+		delete(app.git.draft)
+		app.git.draft = strings.clone(string(app.commit.text[:]))
+	}
+	app.git = r
+	app.uses += 1
+	r.used = app.uses
+	set_field(&app.commit, r.draft)
+	app.commit.anchor = app.commit.cursor
+	app.git_scroll, app.log_scroll = 0, 0
+	job_free(app.files)
+	job_free(app.branches)
+	app.files, app.branches = nil, nil
+	app.search_all = false
+	win.redraw = true
+	wake_main() // the next turn starts the jobs it needs
+}
+
+active_tab :: proc() -> rawptr {
+	if app.active >= len(app.tabs) do return nil
+	t := app.tabs[app.active]
+	return t.buf != nil ? rawptr(t.buf) : rawptr(t.diff)
+}
+
+// The repository of a tab becomes the current one when the tab does. Picking another after that is fine.
+follow_tab :: proc() {
+	if tab := active_tab(); tab != app.seen_tab {
+		app.seen_tab = tab
+		if tab != nil {
+			t := app.tabs[app.active]
+			if r := repo_of(t.buf != nil ? t.buf.path : t.diff.path); r != nil do set_repo(r)
+		}
+	}
+	if app.git == &no_repo && len(app.repos) > 0 do set_repo(app.repos[0])
 }
 
 // --- tree: the visible rows only, re-read whenever something changes on disk
@@ -778,7 +975,7 @@ tree_toggle :: proc(path: string) {
 }
 
 tree_reveal :: proc(path: string) { // opens the parent folders and scrolls there
-	if app.root == "" || !strings.has_prefix(path, app.root) || len(path) <= len(app.root) do return
+	if app.root == "" || !under(path, app.root) || path == app.root do return
 	changed := false
 	for dir := dir_name(path); len(dir) > len(app.root); dir = dir_name(dir) {
 		if !app.expanded[dir] {
@@ -787,15 +984,17 @@ tree_reveal :: proc(path: string) { // opens the parent folders and scrolls ther
 		}
 	}
 	if changed do tree_build()
-	app.tree_reveal = true
+	delete(app.tree_reveal)
+	app.tree_reveal = strings.clone(path)
 }
 
 // Status letter for an absolute path, 0 when clean.
 mark_of :: proc(path: string) -> u8 {
-	if app.status == nil || len(path) <= len(app.repo) + 1 || !strings.has_prefix(path, app.repo) do return 0
-	rel := path[len(app.repo) + 1:]
-	if m, ok := app.status.marks[rel]; ok do return m
-	for dir := dir_name(rel); dir != ""; dir = dir_name(dir) do if app.status.marks[dir] == '!' do return '!'
+	r := repo_of(path)
+	if r == nil || r.status == nil || path == r.path do return 0
+	rel := path[len(r.path) + 1:]
+	if m, ok := r.status.marks[rel]; ok do return m
+	for dir := dir_name(rel); dir != ""; dir = dir_name(dir) do if r.status.marks[dir] == '!' do return '!'
 	return 0
 }
 
@@ -811,8 +1010,8 @@ watch_start :: proc() {
 	if app.root == "" || win.headless do return
 	paths := [2]CF.StringRef{cfstr(app.root), nil}
 	n: CF.Index = 1
-	if app.repo != "" && app.repo != app.root { // the .git folder lives above
-		git_dir := strings.concatenate({app.repo, "/.git"}, context.temp_allocator)
+	if !app.multi && app.git.path != "" && app.git.path != app.root { // the .git folder lives above
+		git_dir := strings.concatenate({app.git.path, "/.git"}, context.temp_allocator)
 		paths[1] = cfstr(git_dir)
 		n = 2
 	}
@@ -820,15 +1019,24 @@ watch_start :: proc() {
 	app.stream = FS.EventStreamCreate(nil, proc "c" (stream: FS.ConstFSEventStreamRef, info: rawptr, count: uint, paths: rawptr, flags: ^FS.EventStreamEventFlags, ids: ^FS.EventStreamEventId) {
 		context = win.ctx
 		list := ([^]cstring)(paths)
+		flags := ([^]FS.EventStreamEventFlags)(flags)
+		wake := false
 		for i in 0 ..< count {
 			p := string(list[i])
+			r := repo_of(p)
+			lost := flags[i] & {.MustScanSubDirs, .UserDropped, .KernelDropped} != {} // anything below may have changed
 			if at := strings.index(p, "/.git/"); at >= 0 {
 				rest := p[at + 6:]
 				if strings.has_prefix(rest, "objects") || strings.has_prefix(rest, "logs") || strings.has_prefix(rest, "hooks") do continue
-				app.disk_git = true
-			} else do app.disk_files = true
+				if r != nil do r.stale, r.stale_log = true, true
+			} else {
+				app.disk_files = true
+				if r != nil do r.stale = true
+			}
+			if lost do for o in app.repos do if r == nil || o == r do o.stale, o.stale_log = true, true
+			wake = true
 		}
-		if app.disk_files || app.disk_git do wake_main()
+		if wake do wake_main()
 	}, nil, list, ~FS.EventStreamEventId(0), 0.25, {.NoDefer})
 	FS.EventStreamScheduleWithRunLoop(app.stream, CF.RunLoopGetMain(), CF.StringRef(CF.kRunLoopCommonModes))
 	FS.EventStreamStart(app.stream)
@@ -853,6 +1061,7 @@ session_save :: proc() {
 		fmt.sbprintf(&sb, "tab %d %d %d %s\n", i == app.active ? 1 : 0, t.buf.cursor, int(t.buf.scroll.y), t.buf.path)
 	}
 	for path in app.expanded do fmt.sbprintf(&sb, "open %s\n", path)
+	if app.multi do for r in repos_by_use() do if r.used > 0 do fmt.sbprintf(&sb, "repo %s\n", r.path)
 	_ = os.write_entire_file(folder_session(), sb.buf[:])
 	_ = os.write_entire_file(session_path("last"), transmute([]u8)app.root)
 }
@@ -861,6 +1070,8 @@ session_load :: proc() {
 	data, err := os.read_entire_file(folder_session(), context.temp_allocator)
 	if err != nil do return
 	active := 0
+	repo: ^Repo
+	used := 1000
 	for line in strings.split_lines(string(data), context.temp_allocator) {
 		at := strings.index_byte(line, ' ')
 		if at < 0 do continue
@@ -875,6 +1086,12 @@ session_load :: proc() {
 			(line[:at] == "git_split" ? &app.git_split : &app.diff_split)^ = f > 0 && f < 1 ? f : 0
 		case "hidden": app.side_hidden = value == "true"
 		case "view": app.view = View(clamp(parse_uint(value), 0, len(View) - 1))
+		case "repo": // most recently used first
+			if r := repo_find(value); r != nil {
+				if repo == nil do repo = r
+				r.used = used
+				used -= 1
+			}
 		case "open": app.expanded[strings.clone(value)] = true
 		case "tab":
 			f := strings.split_n(value, " ", 4, context.temp_allocator)
@@ -889,6 +1106,11 @@ session_load :: proc() {
 		}
 	}
 	app.active = active
+	if repo != nil {
+		app.uses = 1000
+		set_repo(repo)
+		app.seen_tab = active_tab() // the tab may be from another one, that is how it was left
+	}
 }
 
 parse_uint :: proc(s: string) -> int {

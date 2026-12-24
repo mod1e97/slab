@@ -29,7 +29,7 @@ test_run :: proc(script: string) {
 			app_tick()
 			frame_build()
 			if win.wake_at != {} && time.tick_diff(win.wake_at, time.tick_now()) >= 0 do win.wake_at = {}
-			if jobs.pending == 0 && !app.disk_files && app.search_due == {} && app.blame_due == {} do break
+			if jobs.pending == 0 && !app.disk_files && !app.git.stale && !app.git.stale_log && app.search_due == {} && app.blame_due == {} do break
 			if time.tick_diff(deadline, time.tick_now()) > 0 do fatal("jobs did not finish")
 			time.sleep(2 * time.Millisecond)
 		}
@@ -142,14 +142,19 @@ test_run :: proc(script: string) {
 			app_shutdown()
 			for len(app.tabs) > 0 do close_tab(len(app.tabs) - 1, remember = false)
 			clear(&app.expanded)
+			for r in app.repos do repo_free(r)
+			clear(&app.repos)
+			app.git, app.uses, app.seen_tab = &no_repo, 0, nil
+			repos_scan()
 			session_load()
+			follow_tab()
 		case "expect-cursor":
 			b := active_buffer()
 			check(n, "cursor", fmt.tprintf("%d tabs, byte %d", len(app.tabs), b.cursor), rest, &failed)
 		case "stage": git_op("Stage", {"add", "-A", "--", rest})
 		case "unstage": git_op("Unstage", {"reset", "-q", "--", rest})
 		case "changes": // open the diff of a changed file
-			for c in app.status.changes do if c.path == rest do open_change(c, c.y == ' ')
+			for c in app.git.status.changes do if c.path == rest do open_change(c, c.y == ' ')
 		case "sleep": time.sleep(time.Duration(parse_uint(rest)) * time.Millisecond)
 		case "sh":
 			out, ok := run(app.root, {"/bin/sh", "-c", rest}, true)
@@ -157,7 +162,8 @@ test_run :: proc(script: string) {
 				failed += 1
 				fmt.printfln("FAIL line %d: sh %s\n%s", n, rest, string(out))
 			}
-			app.disk_files, app.disk_git = true, true
+			app.disk_files = true
+			refresh_git()
 		case "wait": settle()
 		case "expect": check(n, "text", string(active_buffer().text[:]), unescape(rest), &failed)
 		case "expect-sel":
@@ -169,7 +175,21 @@ test_run :: proc(script: string) {
 			want, _ = strings.replace_all(want, `\r`, "\r")
 			check(n, name, string(got), unescape(want), &failed)
 		case "expect-tab": check(n, "tab", base_name(active_buffer() != nil ? active_buffer().path : app.tabs[app.active].diff.path), rest, &failed)
-		case "expect-state": check(n, "state", fmt.tprintf("changes=%d ahead=%d hits=%d notice=%s", len(app.status.changes), app.status.ahead, app.results == nil ? 0 : app.results.hit_count, app.notice), rest, &failed)
+		case "expect-state": check(n, "state", fmt.tprintf("changes=%d ahead=%d hits=%d notice=%s", len(app.git.status.changes), app.git.status.ahead, app.results == nil ? 0 : app.results.hit_count, app.notice), rest, &failed)
+		case "expect-repo": check(n, "repo", app.git.path == "" ? "none" : base_name(app.git.path), rest, &failed)
+		case "expect-message": check(n, "message", string(app.commit.text[:]), rest, &failed)
+		case "expect-counts": // of changes, in every repository
+			sb := strings.builder_make()
+			for r, i in app.repos do fmt.sbprintf(&sb, "%s%s=%d", i > 0 ? " " : "", base_name(r.path), change_count(r))
+			check(n, "counts", strings.to_string(sb), rest, &failed)
+		case "expect-list": // of the palette
+			sb := strings.builder_make()
+			for p, i in app.pal_items do fmt.sbprintf(&sb, "%s%s", i > 0 ? " " : "", p.label)
+			check(n, "list", strings.to_string(sb), rest, &failed)
+		case "expect-found": // files with hits
+			sb := strings.builder_make()
+			for f, i in app.results.hits do fmt.sbprintf(&sb, "%s%s", i > 0 ? " " : "", f.path)
+			check(n, "found", strings.to_string(sb), rest, &failed)
 		case "expect-splits": check(n, "splits", fmt.tprintf("%.2f %.2f", app.git_split, app.diff_split), rest, &failed)
 		case "expect-diff": // l:r pairs, * marks a change
 			d := app.tabs[app.active].diff

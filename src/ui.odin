@@ -131,6 +131,25 @@ scroll_y :: proc(r: Rect, value: ^f32, content: f32) {
 	value^ = clamp(value^, 0, limit)
 }
 
+// The line at pos (from the top or left of r) can be dragged; a double click goes back to the default.
+// Returns whether to highlight it.
+drag_split :: proc(r: Rect, pos: f32, split: ^f32, down: bool) -> bool {
+	edge := down ? Rect{r.x, r.y + pos - 4, r.w, 8} : Rect{r.x + pos - 4, r.y, 8, r.h}
+	mouse := down ? input.mouse.y - r.y : input.mouse.x - r.x
+	if clicked(edge) {
+		input.pressed = false
+		if input.clicks == 2 do split^ = 0
+		else do app.drag, app.drag_from = split, mouse - pos
+	}
+	// a click that doesn't move leaves the default alone
+	if app.drag == split && abs(mouse - app.drag_from - pos) >= 1 {
+		split^ = clamp((mouse - app.drag_from)/(down ? r.h : r.w), 0.01, 0.99)
+	}
+	if app.drag != split && !(app.drag == nil && hot(edge)) do return false
+	win.cursor = down ? .Resize_Down : .Resize
+	return true
+}
+
 scrollbar :: proc(r: Rect, value: ^f32, content: f32) { // drawn after the content
 	limit := content - r.h
 	if limit <= 0 || !(hot(r) || app.drag == value) do return
@@ -752,7 +771,11 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 	old := push_clip(r); defer gfx.clip = old
 	scroll_y(r, &d.scroll.y, content)
 	if hot(r) && abs(input.scroll.x) > abs(input.scroll.y) do d.scroll.x -= input.scroll.x
-	half := math.floor(r.w*0.5)
+	half_of :: proc(w: f32) -> f32 {
+		return math.floor(clamp(w*(app.diff_split > 0 ? app.diff_split : 0.5), min(150, w*0.5), max(w - 150, w*0.5)))
+	}
+	on_split := drag_split(r, half_of(r.w), &app.diff_split, false)
+	half := half_of(r.w)
 	gutter := gutter_width(max(len(d.side[0].lines), len(d.side[1].lines))) - 8
 	first := clamp(int(d.scroll.y/lh), 0, max(len(d.rows) - 1, 0))
 	last := min(first + int(r.h/lh) + 1, len(d.rows) - 1)
@@ -761,7 +784,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 		if row.l >= 0 do longest = max(longest, len(side_line(&d.side[0], row.l)))
 		if row.r >= 0 do longest = max(longest, len(side_line(&d.side[1], row.r)))
 	}
-	d.scroll.x = clamp(d.scroll.x, 0, max(f32(longest + 4)*gfx.cell - half + gutter, 0))
+	d.scroll.x = clamp(d.scroll.x, 0, max(f32(longest + 4)*gfx.cell - min(half, r.w - half) + gutter, 0))
 
 	depth: [2]int
 	if first < len(d.rows) do for side in 0 ..< 2 {
@@ -812,7 +835,8 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 			return
 		}
 	}
-	fill({r.x + half, r.y, 1, r.h}, C_BORDER)
+	if on_split do fill({r.x + half - 1, r.y, 3, r.h}, C_ACCENT)
+	else do fill({r.x + half, r.y, 1, r.h}, C_BORDER)
 	scrollbar(r, &d.scroll.y, content)
 	if open do open_file(strings.clone(d.path, context.temp_allocator))
 }
@@ -1030,7 +1054,12 @@ git_ui :: proc(r: Rect) {
 	rows := (staged > 0 ? staged + 1 : 0) + (unstaged > 0 ? unstaged + 1 : 0)
 	content := f32(rows)*ROW_H
 	left := r.y + r.h - y
-	list := Rect{r.x, y, r.w, min(content, left*0.5)}
+	list_h :: proc(left, content: f32) -> f32 { // always leaves room for a few commits
+		if content == 0 do return 0
+		return app.git_split > 0 ? clamp(app.git_split*left - 6, ROW_H*2, max(left - 33 - ROW_H*3, ROW_H*2)) : min(content, left*0.5)
+	}
+	on_split := rows > 0 && drag_split({r.x, y, r.w, left}, list_h(left, content) + 6, &app.git_split, true)
+	list := Rect{r.x, y, r.w, list_h(left, content)}
 	if rows > 0 {
 		old := push_clip(list)
 		scroll_y(list, &app.git_scroll, content)
@@ -1104,6 +1133,7 @@ git_ui :: proc(r: Rect) {
 	fill({r.x, y, r.w, 1}, C_BORDER)
 	section("GRAPH", {r.x, y + 1, r.w, 26})
 	graph_ui({r.x, y + 27, r.w, r.y + r.h - y - 27})
+	if on_split do fill({r.x, y - 1, r.w, 3}, C_ACCENT)
 }
 
 graph_ui :: proc(r: Rect) {

@@ -120,6 +120,7 @@ test_run :: proc(script: string) {
 			f := strings.fields(rest)
 			x, _ := strconv.parse_f32(f[0])
 			y, _ := strconv.parse_f32(f[1])
+			if x < 0 do x += gfx.size.x
 			input.mouse = {x, y}
 			input.down, input.pressed, input.clicks = true, true, 1
 			frame_build()
@@ -169,6 +170,7 @@ test_run :: proc(script: string) {
 			check(n, name, string(got), unescape(want), &failed)
 		case "expect-tab": check(n, "tab", base_name(active_buffer() != nil ? active_buffer().path : app.tabs[app.active].diff.path), rest, &failed)
 		case "expect-state": check(n, "state", fmt.tprintf("changes=%d ahead=%d hits=%d notice=%s", len(app.status.changes), app.status.ahead, app.results == nil ? 0 : app.results.hit_count, app.notice), rest, &failed)
+		case "expect-splits": check(n, "splits", fmt.tprintf("%.2f %.2f", app.git_split, app.diff_split), rest, &failed)
 		case "expect-diff": // l:r pairs, * marks a change
 			d := app.tabs[app.active].diff
 			sb := strings.builder_make()

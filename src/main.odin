@@ -59,7 +59,7 @@ win: struct {
 	quit:      bool,
 	wake_at:   time.Tick, // next time the loop must run without input; zero is never
 	marked:    string,    // uncommitted input method text
-	cursor:    enum {Arrow, IBeam, Resize},
+	cursor:    enum {Arrow, IBeam, Resize, Resize_Down},
 	menu_pick: int,
 	headless:  bool,
 	wake_pending: bool,
@@ -491,6 +491,7 @@ main :: proc() {
 			case .Arrow: NS.Cursor.arrowCursor()->set()
 			case .IBeam: NS.Cursor.IBeamCursor()->set()
 			case .Resize: NS.Cursor.resizeLeftRightCursor()->set()
+			case .Resize_Down: NS.Cursor.resizeUpDownCursor()->set()
 			}
 		}
 		free_all(context.temp_allocator)

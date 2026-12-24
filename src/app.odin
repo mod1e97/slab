@@ -38,6 +38,8 @@ app: struct {
 	view:         View,
 	side_w:       f32,
 	side_hidden:  bool,
+	git_split:    f32, // share of the git panel for the changes above the graph; 0 fits the list
+	diff_split:   f32, // share of a diff for the old side; 0 is half
 	focus:        Focus,
 	caret:        Rect, // of the focused text, for input methods
 	saved_zoom:   f32,
@@ -71,7 +73,7 @@ app: struct {
 	stream:       FS.EventStreamRef,
 	disk_files, disk_git: bool,
 
-	drag:         rawptr, // what the mouse holds: a scroll value, a buffer, or the sidebar edge
+	drag:         rawptr, // what the mouse holds: a scroll value, a buffer, a split, or the sidebar edge
 	drag_from:    f32,
 	menu:         Menu,
 	ask:          Ask,

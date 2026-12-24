@@ -64,7 +64,7 @@ ui :: proc() {
 	fill({0, 0, w, TITLE_H}, C_PANEL)
 	title := app.root == "" ? "slab" : base_name(app.root)
 	if app.multi {
-		title = base_name(app.git.path)
+		title = app.git.name
 		if app.git.status != nil do title = fmt.tprintf("%s — %s", title, app.git.status.branch)
 	}
 	text(FONT_UI, title, w*0.5 - text_width(FONT_UI, title)*0.5, 0, TITLE_H, C_DIM)
@@ -281,7 +281,7 @@ tab_repo :: proc(tab: Tab) -> string {
 	for t in app.tabs {
 		other := t.buf != nil ? t.buf.path : t.diff.path
 		if base_name(other) != base_name(path) do continue
-		if r := repo_of(path); r != nil && r != repo_of(other) do return base_name(r.path)
+		if r := repo_of(path); r != nil && r != repo_of(other) do return r.name
 	}
 	return ""
 }
@@ -370,7 +370,7 @@ status_ui :: proc(r: Rect) {
 	}
 	if app.multi {
 		hit: bool
-		x, hit = item(base_name(app.git.path), x - 7, r)
+		x, hit = item(app.git.name, x - 7, r)
 		if hit do open_palette(.Repos)
 		x += 7
 	}
@@ -960,7 +960,7 @@ tree_ui :: proc(r: Rect) {
 			right -= 16
 		}
 		color := mark_color(mark, C_TEXT)
-		if app.multi && row.depth == 0 do if repo := repo_find(row.path); repo != nil {
+		if app.multi && row.dir do if repo := repo_find(row.path); repo != nil {
 			if repo == app.git do color = C_BRIGHT
 			if n := change_count(repo); n > 0 {
 				count := fmt.tprint(n)
@@ -996,7 +996,7 @@ search_ui :: proc(r: Rect) {
 	section("SEARCH", {r.x, r.y, r.w, 26})
 	hint := "Search in files"
 	if app.multi {
-		hint = app.search_all ? "Search in all repositories" : fmt.tprintf("Search in %s", base_name(app.git.path))
+		hint = app.search_all ? "Search in all repositories" : fmt.tprintf("Search in %s", app.git.name)
 		all := Rect{r.x + r.w - 84, r.y + 3, 74, 20}
 		if app.search_all || hot(all) do fill(all, app.search_all ? C_BUTTON : C_SELECTED, 4)
 		text(FONT_SMALL, "All repos", all.x + (all.w - text_width(FONT_SMALL, "All repos"))*0.5, all.y, all.h, app.search_all || hot(all) ? C_BRIGHT : C_DIM)
@@ -1093,7 +1093,7 @@ git_ui :: proc(r: Rect) {
 	}
 	if app.multi {
 		head := Rect{r.x, r.y, r.w - 34, 26}
-		end := text(FONT_UI, base_name(app.git.path), r.x + 12, r.y, 26, C_BRIGHT, head.x + head.w - 24)
+		end := text(FONT_UI, app.git.name, r.x + 12, r.y, 26, C_BRIGHT, head.x + head.w - 24)
 		icon("chevron.down", {end + 6, r.y, 12, 26}, hot(head) ? C_BRIGHT : C_DIM, 9)
 		if clicked(head) do open_palette(.Repos)
 	} else do section("SOURCE CONTROL", {r.x, r.y, r.w, 26})
@@ -1110,7 +1110,7 @@ git_ui :: proc(r: Rect) {
 	y := r.y + 28
 	lines := clamp(len(app.commit.lines), 1, 8)
 	fh := f32(lines)*18 + 10
-	field_ui(&app.commit, {r.x + 10, y, r.w - 20, fh}, .Commit, app.multi ? fmt.tprintf("Message (⌘↩ to commit %s)", base_name(app.git.path)) : fmt.tprintf("Message (⌘↩ to commit on “%s”)", st.branch))
+	field_ui(&app.commit, {r.x + 10, y, r.w - 20, fh}, .Commit, app.multi ? fmt.tprintf("Message (⌘↩ to commit %s)", app.git.name) : fmt.tprintf("Message (⌘↩ to commit on “%s”)", st.branch))
 	y += fh + 8
 
 	br := Rect{r.x + 10, y, r.w - 20, 28}
@@ -1175,7 +1175,7 @@ git_ui :: proc(r: Rect) {
 				count := fmt.tprint(len(repo.status.changes))
 				cx := hr.x + hr.w - 18 - text_width(FONT_SMALL, count)
 				text(FONT_SMALL, count, cx, hr.y, hr.h, mark_color('M', C_DIM))
-				end := text(FONT_UI, base_name(repo.path), hr.x + 24, hr.y, hr.h, current ? C_BRIGHT : C_TEXT, cx - 8)
+				end := text(FONT_UI, repo.name, hr.x + 24, hr.y, hr.h, current ? C_BRIGHT : C_TEXT, cx - 8)
 				if end + 24 < cx do text(FONT_SMALL, repo.status.branch, end + 8, hr.y, hr.h, C_DIM, cx - 8)
 				if clicked(hr) {
 					if current || hot(fold) do repo.folded = !repo.folded
@@ -1218,10 +1218,11 @@ git_ui :: proc(r: Rect) {
 					if h do fill(rr, C_HOVER)
 					mark := group == 0 ? c.x : status_letter(c)
 					color := mark_color(mark, C_TEXT)
-					file_icon(base_name(c.path), {rr.x + 12, rr.y, 18, rr.h})
+					path := strings.trim_suffix(c.path, "/") // a repository in this one that is not ignored
+					file_icon(base_name(path), {rr.x + 12, rr.y, 18, rr.h})
 					right := rr.x + rr.w - (h ? 76 : 30)
-					end := text(FONT_UI, base_name(c.path), rr.x + 34, rr.y, rr.h, color, right)
-					if end + 16 < right do text(FONT_SMALL, dir_name(c.path), end + 8, rr.y, rr.h, C_DIM, right)
+					end := text(FONT_UI, base_name(path), rr.x + 34, rr.y, rr.h, color, right)
+					if end + 16 < right do text(FONT_SMALL, dir_name(path), end + 8, rr.y, rr.h, C_DIM, right)
 					text(FONT_TAG, letter(mark), rr.x + rr.w - 21, rr.y, rr.h, color)
 					if h {
 						bx := rr.x + rr.w - 48
@@ -1384,7 +1385,7 @@ palette_ui :: proc() {
 	hint := ""
 	switch app.pal_mode {
 	case .None:
-	case .Files: hint = app.files == nil && app.root != "" ? "Listing files…" : app.multi ? fmt.tprintf("Go to file in %s, or :line", base_name(app.git.path)) : "Go to file, or :line"
+	case .Files: hint = app.files == nil && app.root != "" ? "Listing files…" : app.multi ? fmt.tprintf("Go to file in %s, or :line", app.git.name) : "Go to file, or :line"
 	case .Repos: hint = "Switch to a repository"
 	case .Branches: hint = "Switch to a branch, or type a new name"
 	case .New_File: hint = fmt.tprintf("New file in %s", base_name(app.pal_path))

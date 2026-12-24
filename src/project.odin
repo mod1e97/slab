@@ -375,7 +375,7 @@ list_files :: proc(j: ^Job) {
 			for len(out) > 0 {
 				n := strings.index_byte(out, 0)
 				if n < 0 do break
-				append(files, name == "" ? out[:n] : strings.concatenate({name, "/", out[:n]}))
+				if n > 0 && out[n - 1] != '/' do append(files, name == "" ? out[:n] : strings.concatenate({name, "/", out[:n]}))
 				out = out[n + 1:]
 			}
 			return
@@ -741,7 +741,7 @@ job_finished :: proc(j: ^Job) {
 	case .Op:
 		delete(app.op_running)
 		app.op_running = ""
-		if !j.ok && j.what != "Fetch" do notify(r == app.git ? j.message : fmt.tprintf("%s: %s", base_name(j.repo), j.message))
+		if !j.ok && j.what != "Fetch" do notify(r == app.git ? j.message : fmt.tprintf("%s: %s", r != nil ? r.name : base_name(j.repo), j.message))
 		if j.ok && j.what == "Commit" && r != nil {
 			if r == app.git do set_field(&app.commit, "")
 			delete(r.draft)
@@ -809,10 +809,11 @@ job_finished :: proc(j: ^Job) {
 	}
 }
 
-// --- repositories: the one the folder is in, or else all those directly inside it
+// --- repositories: the folder and those inside it, or else the one it is in
 
 Repo :: struct {
 	path:         string,
+	name:         string, // to show: the folder, or the path when two have the same
 	status, log:  ^Job,
 	stale, stale_log, running, log_running: bool,
 	log_limit:    int,
@@ -829,7 +830,7 @@ under :: proc(path, dir: string) -> bool {
 }
 
 repo_of :: proc(path: string) -> ^Repo {
-	for r in app.repos do if under(path, r.path) do return r
+	#reverse for r in app.repos do if under(path, r.path) do return r // the outer one is first, so it is tried last
 	return nil
 }
 
@@ -838,9 +839,9 @@ repo_find :: proc(path: string) -> ^Repo {
 	return nil
 }
 
-repo_names :: proc(a: runtime.Allocator) -> []string {
+repo_names :: proc(a: runtime.Allocator) -> []string { // paths in the open folder, "" is the folder itself
 	names := make([]string, len(app.repos), a)
-	for r, i in app.repos do names[i] = strings.clone(base_name(r.path), a)
+	for r, i in app.repos do names[i] = strings.clone(strings.trim_prefix(r.path[len(app.root):], "/"), a)
 	return names
 }
 
@@ -863,6 +864,7 @@ repo_free :: proc(r: ^Repo) {
 	job_free(r.status)
 	job_free(r.log)
 	delete(r.path)
+	delete(r.name)
 	delete(r.draft)
 	free(r)
 }
@@ -870,16 +872,27 @@ repo_free :: proc(r: ^Repo) {
 // Finds the repositories again, keeping what is known about those that are still there.
 repos_scan :: proc() {
 	paths := make([dynamic]string, context.temp_allocator)
-	app.multi = false
-	if app.root != "" && !os.exists(strings.concatenate({app.root, "/.git"}, context.temp_allocator)) {
+	has_git :: proc(dir: string) -> bool {return os.exists(strings.concatenate({dir, "/.git"}, context.temp_allocator))}
+	if app.root != "" && has_git(app.root) { // it and those up to two folders down, also in ignored folders
+		append(&paths, app.root)
+		for e in read_dir(app.root, context.temp_allocator) do if e.dir && e.name[0] != '.' && e.name != "node_modules" && e.name != "vendor" {
+			dir := strings.concatenate({app.root, "/", e.name}, context.temp_allocator)
+			if has_git(dir) do append(&paths, dir)
+			else do for sub in read_dir(dir, context.temp_allocator) do if sub.dir {
+				path := strings.concatenate({dir, "/", sub.name}, context.temp_allocator)
+				if has_git(path) do append(&paths, path)
+			}
+		}
+		app.multi = len(paths) > 1
+	} else if app.root != "" {
 		for e in read_dir(app.root, context.temp_allocator) do if e.dir {
 			path := strings.concatenate({app.root, "/", e.name}, context.temp_allocator)
-			if os.exists(strings.concatenate({path, "/.git"}, context.temp_allocator)) do append(&paths, path)
+			if has_git(path) do append(&paths, path)
 		}
 		app.multi = len(paths) > 0
 	}
 	// Last, because a folder of repositories can itself be inside a repository, which ignores it.
-	if !app.multi do if repo := find_repo(app.root); repo != "" do append(&paths, repo)
+	if len(paths) == 0 do if repo := find_repo(app.root); repo != "" do append(&paths, repo)
 	same := len(paths) == len(app.repos)
 	if same do for r, i in app.repos do if r.path != paths[i] do same = false
 	if same do return
@@ -899,6 +912,12 @@ repos_scan :: proc() {
 			r.log_limit = 200
 		}
 		append(&app.repos, r)
+	}
+	for r in app.repos {
+		same_name := 0
+		for o in app.repos do if base_name(o.path) == base_name(r.path) do same_name += 1
+		delete(r.name)
+		r.name = strings.clone(same_name > 1 && under(r.path, app.root) && r.path != app.root ? r.path[len(app.root) + 1:] : base_name(r.path))
 	}
 	for o in old do if o != nil {
 		if o == app.git {
@@ -995,7 +1014,11 @@ tree_reveal :: proc(path: string) { // opens the parent folders and scrolls ther
 // Status letter for an absolute path, 0 when clean.
 mark_of :: proc(path: string) -> u8 {
 	r := repo_of(path)
-	if r == nil || r.status == nil || path == r.path do return 0
+	return r == nil ? 0 : mark_in(r, path)
+}
+
+mark_in :: proc(r: ^Repo, path: string) -> u8 {
+	if r.status == nil || path == r.path do return 0
 	rel := path[len(r.path) + 1:]
 	if m, ok := r.status.marks[rel]; ok do return m
 	for dir := dir_name(rel); dir != ""; dir = dir_name(dir) do if r.status.marks[dir] == '!' do return '!'
@@ -1033,10 +1056,15 @@ watch_start :: proc() {
 				rest := p[at + 6:]
 				if strings.has_prefix(rest, "objects") || strings.has_prefix(rest, "logs") || strings.has_prefix(rest, "hooks") do continue
 				if r != nil do r.stale, r.stale_log = true, true
+				if strings.has_prefix(rest, "modules/") && !strings.contains(rest, "/objects") && !strings.contains(rest, "/logs") {
+					for o in app.repos do o.stale, o.stale_log = true, true // of a submodule, kept in the outer repository
+				}
 			} else {
 				app.disk_files = true
 				if r != nil do r.stale = true
 			}
+			// a repository that the outer one does not ignore, such as a submodule, is a change there too
+			if r != nil && r != app.repos[0] && under(r.path, app.repos[0].path) && mark_in(app.repos[0], r.path) != '!' do app.repos[0].stale = true
 			if lost do for o in app.repos do if r == nil || o == r do o.stale, o.stale_log = true, true
 			wake = true
 		}

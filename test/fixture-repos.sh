@@ -17,8 +17,15 @@ done
 mkdir work/notes; echo "needle in notes" > work/notes/todo.md; echo loose > work/loose.txt
 echo change >> work/shop-api/README.md
 echo new > work/site/one.txt; echo new > work/site/two.txt
-# For test/changes.txt the folder is also inside a repository that ignores it, with a change of its own.
-case "$1" in *changes)
+# For test/changes.txt and nested.txt the folder is also inside a repository that ignores it, with a change of its own.
+case "$1" in *changes|*nested)
 	git init -q -b main .; git config user.name Test; git config user.email t@example.com
 	printf '/work/\n/*.git/\n' > .gitignore; git add .gitignore; git commit -qm "Outer"; echo change > outer.txt;;
+esac
+case "$1" in *nested)
+	for r in extra tools/shop node_modules/pkg vendor/lib deep/a/b; do git init -q -b main $r; done
+	printf '/node_modules/\n/vendor/\n/deep/\n/tools/\n' >> .gitignore; git commit -qam "Outer"
+	echo new > extra/x.txt
+	echo "needle in tools" > tools/shop/index.ts
+	( cd tools/shop; git config user.name Test; git config user.email t@example.com; git add .; git commit -qm "Other shop" );;
 esac

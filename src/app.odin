@@ -253,6 +253,11 @@ open_diff :: proc(rel, old, label, left, right: string, preview := true) {
 }
 
 open_change :: proc(c: Change, staged: bool) {
+	if r := repo_find(strings.concatenate({app.git.path, "/", strings.trim_suffix(c.path, "/")}, context.temp_allocator)); r != nil {
+		set_repo(r) // one inside this one, whose own changes say more
+		return
+	}
+	if strings.has_suffix(c.path, "/") do return
 	old := c.old != "" ? c.old : c.path
 	if is_conflict(c) {
 		open_file(strings.concatenate({app.git.path, "/", c.path}, context.temp_allocator))
@@ -428,15 +433,23 @@ ask_discard :: proc(all: bool, path: string) {
 	restore := make([dynamic]string, context.temp_allocator)
 	trash := make([dynamic]string, context.temp_allocator)
 	append(&restore, "restore", "--worktree", "--")
+	inner := false
 	for c in app.git.status.changes do if (all || c.path == path) && !is_conflict(c) {
+		if strings.has_suffix(c.path, "/") { // a repository of its own, with work that is nowhere else
+			inner = true
+			continue
+		}
 		if c.x == '?' do append(&trash, strings.concatenate({app.git.path, "/", c.path}, context.temp_allocator))
 		else if c.y != ' ' do append(&restore, strings.clone(c.path, context.temp_allocator))
 	}
 	n := len(trash) + len(restore) - 3
-	if n == 0 do return
+	if n == 0 {
+		if inner do notify("Nothing discarded, that is a repository of its own")
+		return
+	}
 	title := n == 1 ? fmt.tprintf("Discard the changes in “%s”?", base_name(len(trash) == 1 ? trash[0] : restore[3])) : fmt.tprintf("Discard the changes in %d files?", n)
 	detail := len(restore) == 3 ? "Untracked files are moved to the Trash." : len(trash) > 0 ? "Edits to tracked files are lost for good. Untracked files are moved to the Trash." : "This cannot be undone."
-	if app.multi do detail = fmt.tprintf("In %s. %s", base_name(app.git.path), detail)
+	if app.multi do detail = fmt.tprintf("In %s. %s", app.git.name, detail)
 	if !confirm(title, detail, "Discard") || git_busy() do return
 	save_all()
 	for t in trash do if !move_to_trash(t) do notify(fmt.tprintf("Could not move %s to the Trash", base_name(t)))
@@ -454,10 +467,11 @@ ask_replace_all :: proc() {
 	where_ := ""
 	if len(j.names) > 0 {
 		names := make([dynamic]string, context.temp_allocator)
-		if j.hit_count >= MAX_HITS do append(&names, ..j.names)
-		else do for f in j.hits { // sorted, so the files of a repository are together
-			name := f.path[:max(strings.index_byte(f.path, '/'), 0)]
-			if len(names) == 0 || names[len(names) - 1] != name do append(&names, name)
+		if j.hit_count >= MAX_HITS do for r in app.repos do append(&names, r.name)
+		else do for f in j.hits {
+			r := repo_of(strings.concatenate({j.repo, "/", f.path}, context.temp_allocator))
+			name := r == nil ? base_name(j.repo) : r.name
+			if !slice.contains(names[:], name) do append(&names, name)
 		}
 		if len(names) == 1 do where_ = fmt.tprintf("In %s. ", names[0])
 		else if len(names) <= 8 do where_ = fmt.tprintf("In %d repositories: %s. ", len(names), strings.join(names[:], ", ", context.temp_allocator))
@@ -569,8 +583,8 @@ palette_update :: proc() {
 	if app.pal_mode == .Repos {
 		needle := strings.to_lower(strings.trim_space(string(app.pal.text[:])), context.temp_allocator)
 		for r in repos_by_use() do if needle != "" || r != app.git {
-			score := needle == "" ? 0 : fuzzy(needle, base_name(r.path))
-			if score >= 0 do append(&app.pal_items, Pal_Item{label = base_name(r.path), score = score, repo = r})
+			score := needle == "" ? 0 : fuzzy(needle, r.name)
+			if score >= 0 do append(&app.pal_items, Pal_Item{label = r.name, score = score, repo = r})
 		}
 		slice.stable_sort_by(app.pal_items[:], proc(a, b: Pal_Item) -> bool {return a.score > b.score})
 		app.pal_sel = clamp(app.pal_sel, 0, max(len(app.pal_items) - 1, 0))
@@ -621,7 +635,7 @@ palette_accept :: proc() {
 		if app.pal_sel < len(app.pal_items) {
 			r := app.pal_items[app.pal_sel].repo
 			set_repo(r)
-			if !app.expanded[r.path] do app.expanded[strings.clone(r.path)] = true
+			if r.path != app.root && !app.expanded[r.path] do app.expanded[strings.clone(r.path)] = true
 			tree_build()
 			tree_reveal(r.path)
 		}

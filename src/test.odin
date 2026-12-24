@@ -176,11 +176,11 @@ test_run :: proc(script: string) {
 			check(n, name, string(got), unescape(want), &failed)
 		case "expect-tab": check(n, "tab", base_name(active_buffer() != nil ? active_buffer().path : app.tabs[app.active].diff.path), rest, &failed)
 		case "expect-state": check(n, "state", fmt.tprintf("changes=%d ahead=%d hits=%d notice=%s", len(app.git.status.changes), app.git.status.ahead, app.results == nil ? 0 : app.results.hit_count, app.notice), rest, &failed)
-		case "expect-repo": check(n, "repo", app.git.path == "" ? "none" : base_name(app.git.path), rest, &failed)
+		case "expect-repo": check(n, "repo", app.git.path == "" ? "none" : app.git.name, rest, &failed)
 		case "expect-message": check(n, "message", string(app.commit.text[:]), rest, &failed)
 		case "expect-counts": // of changes, in every repository
 			sb := strings.builder_make()
-			for r, i in app.repos do fmt.sbprintf(&sb, "%s%s=%d", i > 0 ? " " : "", base_name(r.path), change_count(r))
+			for r, i in app.repos do fmt.sbprintf(&sb, "%s%s=%d", i > 0 ? " " : "", r.name, change_count(r))
 			check(n, "counts", strings.to_string(sb), rest, &failed)
 		case "expect-list": // of the palette
 			sb := strings.builder_make()

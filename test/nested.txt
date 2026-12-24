@@ -1,0 +1,60 @@
+# a repository with others inside: ignored ones in work/, two called shop, and one it does not ignore
+# also inside: node_modules/pkg and vendor/lib, which do not count, and deep/a/b, which is too deep
+expect-repo slab-fixture-nested
+expect-counts slab-fixture-nested=2 extra=1 tools/shop=0 work/shop=0 shop-api=1 site=2
+
+# a file belongs to the closest repository
+open work/shop-api/README.md
+wait
+expect-repo shop-api
+open outer.txt
+wait
+expect-repo slab-fixture-nested
+
+# stage and commit in an inner one, the outer one is left alone
+key cmd+r
+type api
+key enter
+wait
+message inner
+commit
+wait
+expect-counts slab-fixture-nested=2 extra=1 tools/shop=0 work/shop=0 shop-api=0 site=2
+sh test "$(git -C work/shop-api log -1 --format=%s)" = inner
+sh test "$(git log -1 --format=%s)" = Outer
+
+# discarding everything in the outer one never touches the repository in it
+key cmd+r
+type nested
+key enter
+wait
+expect-repo slab-fixture-nested
+confirm yes
+discard extra/
+wait
+expect-state changes=2 ahead=0 hits=0 notice=Nothing discarded, that is a repository of its own
+discard
+wait
+sh test -f extra/x.txt; test ! -f outer.txt
+expect-counts slab-fixture-nested=1 extra=1 tools/shop=0 work/shop=0 shop-api=0 site=2
+# opening it there goes to it
+changes extra/
+expect-repo extra
+
+# search and ⌘P in all of them
+key cmd+shift+h
+type needle
+wait
+click -47 78
+wait
+expect-found tools/shop/index.ts work/shop-api/src/index.ts work/shop/src/index.ts work/site/src/index.ts
+key cmd+p
+type site.ts
+wait
+expect-list work/site/src/site.ts work/site/src/index.ts
+key enter
+wait
+expect-repo site
+restart
+wait
+expect-repo site

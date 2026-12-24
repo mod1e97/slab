@@ -132,14 +132,21 @@ gfx_set_fonts :: proc(scale, code_size: f32) {
 		CT.FontGetAdvancesForGlyphs(ct, .Horizontal, &f.glyphs[0], &adv[0], 128)
 		for a, i in adv do f.advances[i] = f32(a.width)
 	}
+	code_font :: proc(name, instead: string, size: CG.Float) -> CT.FontRef {
+		want := cfstr(name); defer CF.Release(CF.TypeRef(want))
+		ct := CT.FontCreateWithName(want, size, nil)
+		got := CT.FontCopyPostScriptName(ct); defer CF.Release(CF.TypeRef(got))
+		if CF.Equal(CF.TypeRef(want), CF.TypeRef(got)) do return ct
+		CF.Release(CF.TypeRef(ct)) // not installed, and what CoreText picks is not monospaced
+		other := cfstr(instead); defer CF.Release(CF.TypeRef(other))
+		return CT.FontCreateWithName(other, size, nil)
+	}
 	s := CG.Float(scale)
-	mono := cfstr("JetBrainsMono-Regular"); defer CF.Release(CF.TypeRef(mono))
-	bold := cfstr("JetBrainsMono-Bold"); defer CF.Release(CF.TypeRef(bold))
-	make_font(CT.FontCreateWithName(mono, CG.Float(code_size) * s, nil), 0)
+	make_font(code_font("JetBrainsMono-Regular", "Menlo-Regular", CG.Float(code_size) * s), 0)
 	make_font(CT.FontCreateUIFontForLanguage(.System, 13 * s, nil), 1)
 	make_font(CT.FontCreateUIFontForLanguage(.EmphasizedSystem, 13 * s, nil), 2)
 	make_font(CT.FontCreateUIFontForLanguage(.System, 11.5 * s, nil), 3)
-	make_font(CT.FontCreateWithName(bold, 10 * s, nil), 4)
+	make_font(code_font("JetBrainsMono-Bold", "Menlo-Bold", 10 * s), 4)
 
 	code := &gfx.base[0]
 	gfx.cell = code.advances['0'] / scale

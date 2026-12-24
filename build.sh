@@ -8,7 +8,7 @@ cp icon/slab.icns "$app/Resources/"
 flags="-o:speed -no-bounds-check"
 [ "$1" = debug ] && flags="-debug"
 # Odin gives every thread a 4 MB scratch arena by default; they grow when needed
-odin build src -out:"$app/MacOS/slab" $flags -define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=131072 -minimum-os-version:14.0
+odin build src -out:"$app/MacOS/slab" $flags -source-code-locations:filename -define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=131072 -minimum-os-version:14.0
 cat > "$app/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

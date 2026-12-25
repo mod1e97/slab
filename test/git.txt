@@ -1,3 +1,4 @@
+size 1600 800
 expect-state changes=3 ahead=1 hits=0 notice=
 changes src/app.ts
 wait
@@ -11,7 +12,7 @@ wait
 expect-diff 0:-1* 1:-1* 2:-1* 3:-1*
 
 # the lines between changes and graph, and between the sides of a diff
-size 1400 800
+size 1600 800
 view git
 changes src/app.ts
 wait
@@ -24,14 +25,14 @@ expect-splits 0.48 0.00
 press -100 463
 drag -100 363
 expect-splits 0.32 0.00
-press 530 400
-drag 371 400
+press 630 400
+drag 441 400
 expect-splits 0.32 0.35
-press 371 400
+press 441 400
 drag 5 400
 expect-splits 0.32 0.01
 press 150 400
-drag 371 400
+drag 441 400
 expect-splits 0.32 0.35
 restart
 expect-splits 0.32 0.35

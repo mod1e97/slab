@@ -10,7 +10,9 @@ wait
 sync
 wait
 expect-item Button Resolve Conflict
-expect-said Sync Changes failed\nBoth sides changed the same lines. Resolve the files marked with C and stage them to go on.
+expect-item Button Branch main, merging
+expect-menu Sync off
+expect-said Both sides changed the same lines\nResolve the files marked with C and stage them to go on.
 key esc
 wait
 # commit shows where, and says what to do
@@ -27,6 +29,12 @@ stage src/app.ts
 wait
 expect-item Button Finish Merge
 expect-menu Commit on
+# there is a way back in a narrow window too
+size 480 760
+wait
+expect-item Button Abort
+size 1200 760
+wait
 # giving up brings back what was there, after a question
 confirm no
 menu Abort
@@ -46,8 +54,6 @@ sh git show origin/main:src/app.ts > src/app.ts
 stage src/app.ts
 wait
 expect-item Button Finish Merge
-sync
-expect-state changes=1 ahead=2 hits=0 notice=Finish the merge first
 # without a message it is the one of git
 commit
 wait

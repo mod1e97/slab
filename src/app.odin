@@ -307,14 +307,14 @@ go_to :: proc(b: ^Buffer, line, col, length: int) {
 	b.reveal = true
 }
 
-notify :: proc(s: string, bad := false, more := "") {
+notify :: proc(s: string, bad := false, stay := false, more := "") { // a failure stays too
 	delete(app.notice)
 	app.notice = more == "" ? strings.clone(s) : strings.concatenate({s, "\n\n", more})
 	app.notice_shown = len(s)
 	app.notice_bad = bad
 	app.notice_copied = false
 	app.notice_until = {}
-	if !bad do app.notice_until = time.tick_add(time.tick_now(), 8 * time.Second)
+	if !bad && !stay do app.notice_until = time.tick_add(time.tick_now(), 8 * time.Second)
 	win.redraw = true
 }
 
@@ -891,8 +891,8 @@ commit_now :: proc() {
 			}
 		}
 		next := join == .Merge ? "finish the merge" : join == .Rebase ? "continue the rebase" : "commit"
-		if len(names) == 1 do notify(fmt.tprintf("%s is in conflict. Edit it to what it should be, then stage it and %s.", names[0], next), bad = true)
-		else do notify(fmt.tprintf("%d files are in conflict: %s. Edit them to what they should be, then stage them and %s.", len(names), strings.join(names[:], ", ", context.temp_allocator), next), bad = true)
+		if len(names) == 1 do notify(fmt.tprintf("%s is in conflict. Edit it to what it should be, then stage it and %s.", names[0], next), stay = true)
+		else do notify(fmt.tprintf("%d files are in conflict: %s. Edit them to what they should be, then stage them and %s.", len(names), strings.join(names[:], ", ", context.temp_allocator), next), stay = true)
 		return
 	}
 	if msg == "" && join == .No {
@@ -921,10 +921,6 @@ commit_now :: proc() {
 
 sync_now :: proc() {
 	if app.git.status == nil do return
-	if join := app.git.status.joining; join != .No {
-		notify(join == .Merge ? "Finish the merge first" : "Finish the rebase first", bad = true)
-		return
-	}
 	save_all()
 	if app.git.status.upstream == "" do git_op(app.git, "Publish Branch", {"push", "-u", "origin", "HEAD"})
 	else do git_op(app.git, "Sync Changes", {"pull"}, {"push"}) // there can be more to pull than the last fetch saw
@@ -1002,7 +998,7 @@ command :: proc(c: Command, run := true) -> (ok: bool) {
 	case .Abort:
 		if ok = st != nil && st.joining != .No; ok && run do app.ask, win.redraw = .Abort, true
 	case .Sync:
-		if ok = st != nil; ok && run do sync_now()
+		if ok = st != nil && st.joining == .No; ok && run do sync_now()
 	case .Branches:
 		if ok = st != nil; ok && run do open_palette(.Branches)
 	case .Stage, .Unstage, .Discard:

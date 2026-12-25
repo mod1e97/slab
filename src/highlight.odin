@@ -167,7 +167,7 @@ lex_line :: proc(lang: Lang, line: string, state: u8, out: ^[dynamic]Token, nest
 			put(out, 0, len(s), .String)
 			return state
 		}
-		if strings.has_prefix(t, "#") {
+		if h := strings.trim_left(t, "#"); len(h) < len(t) && len(t) - len(h) <= 6 && (h == "" || h[0] == ' ' || h[0] == '\t') { // not #tag
 			put(out, 0, len(s), .Heading)
 			return 0
 		}

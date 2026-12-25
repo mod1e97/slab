@@ -24,7 +24,7 @@ Diff :: struct {
 	lists:   [2][dynamic]Diff_Row, // side by side, and stacked: the removed lines of a change above the added ones
 	rows:    []Diff_Row, // the list that is shown
 	stacked: bool,
-	longest: int, // columns of the longest changed line
+	longest: int, // columns of the longest line in and next to the changes
 	lang:    Lang,
 	scroll:  [2]f32,
 	anchor:  int, // the selection is between these, in the text of one side
@@ -228,7 +228,10 @@ diff_set :: proc(d: ^Diff, left, right: []u8) {
 		for row in block do if row.r >= 0 do append(&d.lists[1], Diff_Row{-1, row.r, row.l, true})
 	}
 	d.longest = 0
-	for row in d.lists[1] do if row.changed {
+	for row, i in d.lists[1] { // the changes and the lines next to them
+		near := false
+		for r in d.lists[1][max(i - 3, 0):min(i + 4, len(d.lists[1]))] do near |= r.changed
+		if !near do continue
 		s := row.l >= 0 ? side_line(&d.side[0], row.l) : side_line(&d.side[1], row.r)
 		d.longest = max(d.longest, len(s) < LEX_LIMIT ? col_of(s, len(s)) : len(s))
 	}

@@ -54,6 +54,7 @@ Job :: struct {
 	changes:   [dynamic]Change,
 	marks:     map[string]u8, // path or parent folder -> status letter
 	branch:    string,
+	branch_shown: string, // says when a merge or a rebase is not finished
 	unborn:    bool, // no commits yet
 	joining:   enum {No, Merge, Rebase}, // stopped halfway, by a conflict most of the time
 	upstream:  string,
@@ -182,11 +183,12 @@ job_run :: proc(j: ^Job) {
 			dir = strings.trim_space(strings.trim_prefix(string(link), "gitdir: "))
 			if !strings.has_prefix(dir, "/") do dir = strings.concatenate({j.repo, "/", dir})
 		}
-		if os.exists(strings.concatenate({dir, "/MERGE_HEAD"})) do j.joining = .Merge
+		if os.exists(strings.concatenate({dir, "/MERGE_HEAD"})) do j.joining, j.branch_shown = .Merge, fmt.aprintf("%s, merging", j.branch)
 		for name in ([]string{"/rebase-merge/head-name", "/rebase-apply/head-name"}) {
 			if ref, err := os.read_entire_file(strings.concatenate({dir, name}), context.allocator); err == nil {
 				j.joining = .Rebase
-				j.branch = fmt.aprintf("%s, rebasing", strings.trim_prefix(strings.trim_space(string(ref)), "refs/heads/"))
+				j.branch = strings.trim_prefix(strings.trim_space(string(ref)), "refs/heads/")
+				j.branch_shown = fmt.aprintf("%s, rebasing", j.branch)
 			}
 		}
 	case .Log:
@@ -309,6 +311,7 @@ parse_status :: proc(j: ^Job, out: string) {
 				s = s[:at]
 			}
 			j.branch = s == "HEAD (no branch)" ? "no branch" : s
+			j.branch_shown = j.branch
 			continue
 		}
 		c := Change{x = p[0], y = p[1], path = p[3:]}
@@ -604,7 +607,6 @@ repos_pump :: proc() {
 // The common ways to fail in plain words, "" for the others.
 git_reason :: proc(said: string) -> string {
 	KNOWN :: [][2]string{
-		{"CONFLICT", "Both sides changed the same lines. Resolve the files marked with C and stage them to go on."},
 		{"would be overwritten", "It would overwrite files that you changed. Commit or discard those changes first."},
 		{"[rejected]", "There are new commits on the other side. Sync again to get them first."},
 		{"Could not resolve host", "The server was not found. Check the internet connection."},
@@ -856,10 +858,11 @@ job_finished :: proc(j: ^Job) {
 	case .Op:
 		delete(app.op_running)
 		app.op_running = ""
-		if j.ok && app.notice_bad do app.notice_until = time.tick_now()
+		if j.ok && j.what != "Fetch" && app.notice_until == {} do app.notice_until = time.tick_now()
 		if !j.ok && !(j.what == "Fetch" && len(j.ops[0]) == 3) { // the one nobody asked for is quiet
 			where_ := app.multi ? fmt.tprintf(" in %s", r != nil ? r.name : base_name(j.repo)) : ""
-			if why := git_reason(j.message); why != "" do notify(fmt.tprintf("%s failed%s\n%s", j.what, where_, why), bad = true, more = j.message)
+			if strings.contains(j.message, "CONFLICT") do notify(fmt.tprintf("Both sides changed the same lines%s\nResolve the files marked with C and stage them to go on.", where_), stay = true)
+			else if why := git_reason(j.message); why != "" do notify(fmt.tprintf("%s failed%s\n%s", j.what, where_, why), bad = true, more = j.message)
 			else do notify(fmt.tprintf("%s failed%s\n%s", j.what, where_, j.message), bad = true)
 		}
 		if j.ok && (j.what == "Commit" || j.what == "Finish Merge" || j.what == "Continue Rebase") && r != nil {

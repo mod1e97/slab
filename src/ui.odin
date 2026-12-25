@@ -28,6 +28,7 @@ Theme :: struct {
 	hue:                            [Hue]Color,
 	brackets:                       [3]Color,
 	tokens:                         [Token_Kind]Color,
+	strong:                         bool, // more contrast: what is marked with a color has a line too
 }
 
 // All text is at least 4.5:1 on what it is drawn on. test/contrast.py checks it.
@@ -95,6 +96,7 @@ theme_set :: proc(dark, contrast: bool) {
 		for i in 0 ..< 3 do c[i] = u8(f32(c[i]) + (f32(to[i]) - f32(c[i]))*much)
 	}
 	for c in ([]^Color{&t.text, &t.dim, &t.faint, &t.outline, &t.accent}) do more(c, t.bright, MORE)
+	t.diff, t.strong = t.diff_strong, true
 	for c in ([]^Color{&t.added, &t.modified, &t.deleted}) do more(c, t.bright)
 	for c in ([]^Color{&t.primary, &t.primary_hot, &t.primary_down}) do more(c, {0, 0, 0, 255}, 0.25)
 	t.on_primary = {255, 255, 255, 255}
@@ -140,7 +142,7 @@ ui :: proc() {
 	if pal do input.mouse, input.pressed, input.right_pressed, input.middle_pressed, input.scroll = {-1, -1}, false, false, false, {}
 
 	// A short message is in the status bar, a longer one and a failure get room above it.
-	note := app.notice != "" && !app.notice_bad && text_width(FONT_SMALL, app.notice) < w*0.45
+	note := app.notice != "" && !app.notice_bad && app.notice_until != {} && text_width(FONT_SMALL, app.notice) < w*0.45
 	bottom := h - STATUS_H
 	if app.notice != "" && !note do bottom -= notice_ui({0, TITLE_H, w, bottom - TITLE_H})
 
@@ -149,7 +151,7 @@ ui :: proc() {
 	title := app.root == "" ? "slab" : base_name(app.root)
 	if app.multi {
 		title = app.git.name
-		if app.git.status != nil do title = fmt.tprintf("%s — %s", title, app.git.status.branch)
+		if app.git.status != nil do title = fmt.tprintf("%s — %s", title, app.git.status.branch_shown)
 	}
 	text(FONT_UI, title, max((w - text_width(FONT_UI, title))*0.5, 80), 0, TITLE_H, theme.dim, w - 44)
 	// left of 80 are the close, minimize and zoom buttons
@@ -547,6 +549,11 @@ welcome_ui :: proc(r: Rect) {
 	}
 }
 
+fill_selected :: proc(r: Rect) {
+	fill(r, theme.selected)
+	if theme.strong do fill({r.x, r.y, 3, r.h}, theme.accent)
+}
+
 status_ui :: proc(r: Rect, note: bool) {
 	fill(r, theme.panel)
 	fill({r.x, r.y, r.w, 1}, theme.border)
@@ -570,9 +577,9 @@ status_ui :: proc(r: Rect, note: bool) {
 	}
 	if s := app.git.status; s != nil {
 		hit: bool
-		x, hit = item(s.branch, fmt.tprintf("Branch %s", s.branch), "Switch or Create Branch", x - 6, r, r.w*0.3, "arrow.triangle.branch")
+		x, hit = item(s.branch_shown, fmt.tprintf("Branch %s", s.branch_shown), "Switch or Create Branch", x - 6, r, r.w*0.3, "arrow.triangle.branch")
 		if hit do open_palette(.Branches)
-		if s.upstream != "" {
+		if s.upstream != "" && s.joining == .No {
 			to_do := s.ahead + s.behind > 0
 			say := to_do ? fmt.tprintf("%s%s%s", s.behind > 0 ? fmt.tprintf("↓%d", s.behind) : "", s.ahead*s.behind > 0 ? " " : "", s.ahead > 0 ? fmt.tprintf("↑%d", s.ahead) : "") : "In sync"
 			x, hit = item(say, s.behind*s.ahead > 0 ? fmt.tprintf("%d to pull, %d to push", s.behind, s.ahead) : to_do ? fmt.tprintf("%d to %s", s.behind + s.ahead, s.ahead > 0 ? "push" : "pull") : "In sync", fmt.tprintf("Sync Changes with %s", s.upstream), x, r, 90)
@@ -625,7 +632,7 @@ notice_ui :: proc(area: Rect) -> f32 { // at the bottom of the area. Returns its
 		}
 	}
 	add_item({r.x + left, r.y, r.w - left - right, r.h}, shown, .Label)
-	for l, i in lines do text(app.notice_bad && i == 0 && len(lines) > 1 ? FONT_UI_BOLD : FONT_UI, l, r.x + left, r.y + 9 + f32(i)*18, 18, theme.bright, r.x + r.w - right + 4)
+	for l, i in lines do text(i == 0 && strings.contains(shown, "\n") ? FONT_UI_BOLD : FONT_UI, l, r.x + left, r.y + 9 + f32(i)*18, 18, theme.bright, r.x + r.w - right + 4)
 	if icon_button("xmark", "Dismiss", {r.x + r.w - 31, r.y + 6, 24, 24}, 9, keys = "esc") do app.notice_until = time.tick_now()
 	return h
 }
@@ -1141,8 +1148,8 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 	if !app.match_case do needle = strings.to_lower(needle, context.temp_allocator)
 	lh := gfx.line_h
 	gutter := gutter_width(max(len(d.side[0].lines), len(d.side[1].lines)))
-	// Halves are for when the changed lines fit in them, or get 80 columns. A new or a deleted file has only one side.
-	stacked := len(d.side[0].text) == 0 || len(d.side[1].text) == 0 || gutter + f32(min(d.longest, 80) + 1)*gfx.cell > r.w*0.5
+	// Halves are for when the lines around changes fit in them, or get 120 columns. A new or a deleted file has only one side.
+	stacked := len(d.side[0].text) == 0 || len(d.side[1].text) == 0 || gutter + f32(min(d.longest, 120) + 1)*gfx.cell > r.w*0.5
 	if stacked != d.stacked && len(d.rows) > 0 { // the same lines stay in view
 		list := d.lists[stacked ? 1 : 0][:]
 		same :: proc(list: []Diff_Row, row: Diff_Row) -> int {
@@ -1259,6 +1266,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 			if paired && diff_hi[side] > diff_lo[side] {
 				c0, c1 := col_of(s, diff_lo[side]), col_of(s, diff_hi[side])
 				fill({tx + f32(c0)*gfx.cell, y, f32(c1 - c0)*gfx.cell, lh}, theme.diff_strong[side], 2)
+				if theme.strong do fill({tx + f32(c0)*gfx.cell, y + lh - 2, f32(c1 - c0)*gfx.cell, 2}, side == 0 ? theme.deleted : theme.added)
 			}
 			if needle != "" && len(s) < LEX_LIMIT {
 				for at := find_next(transmute([]u8)s, needle, 0, app.match_case); at >= 0; at = find_next(transmute([]u8)s, needle, at + len(needle), app.match_case) {
@@ -1412,7 +1420,7 @@ tree_ui :: proc(r: Rect) {
 		it.level = row.depth
 		it.menu = true
 		if row.dir do it.fold = row.open ? .Open : .Closed
-		if row.path == open_path do fill(rr, theme.selected)
+		if row.path == open_path do fill_selected(rr)
 		else if row_hot(rr) do fill(rr, theme.hover)
 		x := rr.x + 10 + f32(row.depth)*12
 		for d in 0 ..< row.depth do fill({rr.x + 17 + f32(d)*12, rr.y, 1, rr.h}, theme.border)
@@ -1507,7 +1515,7 @@ search_ui :: proc(r: Rect) {
 	info := ""
 	if app.results != nil {
 		n, files := app.results.hit_count, len(app.results.hits)
-		info = n == 0 ? "No matches" : fmt.tprintf("%d%s match%s in %d file%s", n, n >= MAX_HITS ? "+" : "", n == 1 ? "" : "es", files, files == 1 ? "" : "s")
+		info = n == 0 ? "No matches" : fmt.tprintf("%d%s match%s in %d file%s", min(n, MAX_HITS), n >= MAX_HITS ? "+" : "", n == 1 ? "" : "es", files, files == 1 ? "" : "s")
 		if app.multi do info = fmt.tprintf("%s in %s", info, len(app.results.names) > 0 ? "all repositories" : base_name(app.results.repo))
 	}
 	for at := strings.last_index(info, " in "); at > 0 && text_width(FONT_SMALL, info) > r.w - 122; at = strings.last_index(info, " in ") do info = info[:at] // in a narrow sidebar
@@ -1645,9 +1653,10 @@ git_ui :: proc(r: Rect) {
 
 	br := Rect{r.x + 10, y, r.w - 20, 28}
 	idle := app.op_running == ""
-	if st.joining != .No && idle && br.w >= 230 { // the menu has it too
+	ab := Rect{br.x, br.y + 34, br.w, br.h} // below when there is no room next to it
+	if st.joining != .No && br.w >= 230 {
 		br.w -= 76
-		if button("Abort", {br.x + br.w + 8, br.y, 68, br.h}, tip = st.joining == .Merge ? "Go back to before the merge" : "Go back to before the rebase", plain = true) do command(.Abort)
+		ab = {br.x + br.w + 8, br.y, 68, br.h}
 	}
 	switch {
 	case !idle && app.op_running != "Fetch": button(fmt.tprintf("%s…", app.op_running), br, false)
@@ -1664,6 +1673,10 @@ git_ui :: proc(r: Rect) {
 	case st.ahead + st.behind > 0:
 		if button(fmt.tprintf("Sync Changes  %s%s", st.behind > 0 ? fmt.tprintf("↓%d ", st.behind) : "", st.ahead > 0 ? fmt.tprintf("↑%d", st.ahead) : ""), br, idle, tip = "Pull, then push") do sync_now()
 	case: button(app.multi ? fmt.tprintf("No Changes in %s", app.git.name) : "Nothing to Commit", br, false)
+	}
+	if st.joining != .No {
+		if button("Abort", ab, idle, tip = st.joining == .Merge ? "Go back to before the merge" : "Go back to before the rebase", plain = true) do command(.Abort)
+		y = ab.y
 	}
 	y += 36
 
@@ -1719,7 +1732,7 @@ git_ui :: proc(r: Rect) {
 				cx := repo.folded ? hr.x + hr.w - 18 - text_width(FONT_SMALL, count) : hr.x + hr.w - 10
 				if repo.folded do text(FONT_SMALL, count, cx, hr.y, hr.h, mark_color('M', theme.dim))
 				end := text(FONT_UI_BOLD, repo.name, hr.x + 24, hr.y, hr.h, current ? theme.bright : theme.text, cx - 8)
-				if end + 24 < cx do text(FONT_SMALL, repo.status.branch, end + 8, hr.y, hr.h, theme.dim, cx - 8)
+				if end + 24 < cx do text(FONT_SMALL, repo.status.branch_shown, end + 8, hr.y, hr.h, theme.dim, cx - 8)
 				if row_clicked(hr) {
 					if current || hot(fold) do repo.folded = !repo.folded
 					else do set_repo(repo)
@@ -1778,7 +1791,7 @@ git_ui :: proc(r: Rect) {
 					row_menu(line, rr, .Change, repo.path, path)
 					if app.menu == .Change && item_row == app.row[.Git] do app.picked, app.focus = {repo, at, group == 0}, .List
 					h := row_hot(rr)
-					if on do fill(rr, theme.selected)
+					if on do fill_selected(rr)
 					else if h do fill(rr, theme.hover)
 					file_icon(name, {rr.x + 12, rr.y, 18, rr.h})
 					right := rr.x + rr.w - (h ? 78 : 30)
@@ -2031,7 +2044,7 @@ palette_ui :: proc() {
 				end := marked_text(FONT_UI, label[name:], at[name:], rr.x + 30, rr, theme.bright, theme.accent, right) // underlined too
 				if name > 0 do marked_text(FONT_SMALL, label[:name - 1], at[:], end + 10, rr, theme.dim, theme.accent, right)
 			case .Repos:
-				if s := item.repo.status; s != nil do more = len(s.changes) == 0 ? s.branch : fmt.tprintf("%s, %d changed", s.branch, len(s.changes))
+				if s := item.repo.status; s != nil do more = len(s.changes) == 0 ? s.branch_shown : fmt.tprintf("%s, %d changed", s.branch_shown, len(s.changes))
 				if item.repo == app.git do more = more == "" ? "current" : fmt.tprintf("%s, current", more)
 			case .Branches:
 				if item.create do label = fmt.tprintf("Create branch “%s”", item.label)

@@ -348,7 +348,7 @@ make_view_class :: proc() -> ObjC.Class {
 			if c == .Match_Case do item->setState(app.match_case ? 1 : 0)
 			if st := app.git.status; st != nil && st.joining != .No {
 				merge := st.joining == .Merge
-				if c == .Commit do item->setTitle(slice.any_of_proc(st.changes[:], is_conflict) ? NS.AT("Resolve Conflicts") : merge ? NS.AT("Finish Merge") : NS.AT("Continue Rebase"))
+				if c == .Commit do item->setTitle(slice.count_proc(st.changes[:], is_conflict) > 1 ? NS.AT("Resolve Conflicts") : slice.any_of_proc(st.changes[:], is_conflict) ? NS.AT("Resolve Conflict") : merge ? NS.AT("Finish Merge") : NS.AT("Continue Rebase"))
 				if c == .Abort do item->setTitle(merge ? nsstr("Abort Merge…") : nsstr("Abort Rebase…"))
 			} else {
 				if c == .Commit do item->setTitle(NS.AT("Commit"))

@@ -11,20 +11,6 @@ Lang :: enum u8 {Plain, Ts, Php, Odin, C, Go, Rust, Swift, Python, Shell, Json, 
 Token_Kind :: enum u8 {Text, Keyword, String, Number, Comment, Function, Type, Const, Variable, Tag, Punct}
 Token :: struct {start, end: int, kind: Token_Kind}
 
-TOKEN_COLORS := [Token_Kind]Color{
-	.Text     = {0xe6, 0xed, 0xf3, 255},
-	.Keyword  = {0xff, 0x7b, 0x72, 255},
-	.String   = {0xa5, 0xd6, 0xff, 255},
-	.Number   = {0x79, 0xc0, 0xff, 255},
-	.Comment  = {0x8b, 0x94, 0x9e, 255},
-	.Function = {0xd2, 0xa8, 0xff, 255},
-	.Type     = {0xff, 0xa6, 0x57, 255},
-	.Const    = {0x79, 0xc0, 0xff, 255},
-	.Variable = {0xff, 0xa6, 0x57, 255},
-	.Tag      = {0x7e, 0xe7, 0x87, 255},
-	.Punct    = {0xc9, 0xd1, 0xd9, 255},
-}
-
 Lang_Info :: struct {
 	exts:        string, // space separated, with spaces at both ends
 	keywords:    string,

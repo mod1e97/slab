@@ -285,6 +285,22 @@ make_view_class :: proc() -> ObjC.Class {
 		fit_window()
 		win.redraw = true
 	}), "v@:")
+	add(cls, "viewDidChangeEffectiveAppearance", rawptr(proc "c" (self: id, cmd: SEL) {
+		context = win.ctx
+		if win.view == nil do return
+		dark := strings.contains(win.window->effectiveAppearance()->name()->odinString(), "Dark")
+		theme = dark ? &DARK : &LIGHT
+		win.redraw = true
+	}), "v@:")
+	menu_key :: proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) {
+		context = win.ctx
+		handle_key(menu_keys[item->tag()])
+		win.redraw = true
+	}
+	for name in ([]cstring{"menuKey:", "undo:", "redo:", "cut:", "copy:", "paste:", "selectAll:"}) do add(cls, name, rawptr(menu_key), "v@:@")
+	add(cls, "validateMenuItem:", rawptr(proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) -> bool { // not while a panel is open
+		return bool(win.window->isKeyWindow())
+	}), "c@:@")
 	add(cls, "menuPick:", rawptr(proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) {
 		win.menu_pick = int(item->tag())
 	}), "v@:@")
@@ -357,25 +373,82 @@ set_marked :: proc(s: string) {
 	win.marked = strings.clone(s)
 }
 
+menu_keys: [dynamic]Key // of the items that stand for a key, by tag
+
+// Every command is in the menu bar with its key, so it can be found there. The items press the key.
 make_menu :: proc() {
 	bar := NS.Menu.alloc()->init()
-	add :: proc(m: ^NS.Menu, title: cstring, action: cstring, key: cstring) {
-		m->addItem(NS.MenuItem.alloc()->initWithTitle(NS.String.stringWithUTF8String(title), ObjC.sel_registerName(action), NS.String.stringWithUTF8String(key)))
+	item :: proc(m: ^NS.Menu, title: cstring, action: cstring, key: cstring, mods: Mods = {.Cmd}) -> ^NS.MenuItem {
+		it := NS.MenuItem.alloc()->initWithTitle(NS.String.stringWithUTF8String(title), ObjC.sel_registerName(action), NS.String.stringWithUTF8String(key))
+		f: NS.EventModifierFlags
+		if .Cmd in mods do f += {.Command}
+		if .Shift in mods do f += {.Shift}
+		if .Ctrl in mods do f += {.Control}
+		it->setKeyEquivalentModifierMask(f)
+		m->addItem(it)
+		return it
+	}
+	press :: proc(m: ^NS.Menu, title: cstring, key: cstring, mods: Mods = {.Cmd}, action: cstring = "menuKey:") {
+		it := item(m, title, action, key, mods) // the standard actions also reach the fields of a panel
+		if action == "menuKey:" do it->setTarget(NS.id(win.view))
+		it->setTag(NS.Integer(len(menu_keys)))
+		c := string(key)[0]
+		append(&menu_keys, Key{code = c == '\t' ? KEY_TAB : 0xFFFF, r = rune(c), mods = mods})
 	}
 	sub :: proc(bar: ^NS.Menu, title: cstring) -> ^NS.Menu {
-		item := NS.MenuItem.alloc()->init()
+		it := NS.MenuItem.alloc()->init()
 		m := NS.Menu.alloc()->initWithTitle(NS.String.stringWithUTF8String(title))
-		item->setSubmenu(m)
-		bar->addItem(item)
+		it->setSubmenu(m)
+		bar->addItem(it)
 		return m
 	}
+	line :: proc(m: ^NS.Menu) {m->addItem(NS.MenuItem.separatorItem())}
 	m := sub(bar, "slab")
-	add(m, "Hide slab", "hide:", "h")
-	add(m, "Quit slab", "terminate:", "q")
+	item(m, "Hide slab", "hide:", "h")
+	item(m, "Quit slab", "terminate:", "q")
+	m = sub(bar, "File")
+	press(m, "New File…", "n")
+	press(m, "Open…", "o")
+	line(m)
+	press(m, "Save", "s")
+	press(m, "Close Tab", "w")
+	press(m, "Reopen Closed Tab", "t", {.Cmd, .Shift})
+	m = sub(bar, "Edit")
+	press(m, "Undo", "z", action = "undo:")
+	press(m, "Redo", "z", {.Cmd, .Shift}, action = "redo:")
+	line(m)
+	press(m, "Cut", "x", action = "cut:")
+	press(m, "Copy", "c", action = "copy:")
+	press(m, "Paste", "v", action = "paste:")
+	press(m, "Select All", "a", action = "selectAll:")
+	line(m)
+	press(m, "Toggle Comment", "/")
+	line(m)
+	press(m, "Find in File", "f")
+	press(m, "Find Next", "g")
+	press(m, "Find Previous", "g", {.Cmd, .Shift})
+	press(m, "Find in Project", "f", {.Cmd, .Shift})
+	press(m, "Replace in Project", "h", {.Cmd, .Shift})
+	m = sub(bar, "View")
+	press(m, "Files", "e", {.Cmd, .Shift})
+	press(m, "Source Control", "g", {.Ctrl, .Shift})
+	press(m, "Show or Hide Sidebar", "b")
+	line(m)
+	press(m, "Bigger Text", "+")
+	press(m, "Smaller Text", "-")
+	press(m, "Default Text Size", "0")
+	line(m)
+	item(m, "Enter Full Screen", "toggleFullScreen:", "f", {.Cmd, .Ctrl})
+	m = sub(bar, "Go")
+	press(m, "Go to File…", "p")
+	press(m, "Go to Line…", "g", {.Ctrl})
+	press(m, "Switch Repository…", "r")
+	line(m)
+	press(m, "Next Tab", "\t", {.Ctrl})
+	press(m, "Previous Tab", "\t", {.Ctrl, .Shift})
 	m = sub(bar, "Window")
-	add(m, "Minimize", "performMiniaturize:", "m")
-	add(m, "Zoom", "performZoom:", "")
-	add(m, "Enter Full Screen", "toggleFullScreen:", "")
+	item(m, "Minimize", "performMiniaturize:", "m")
+	item(m, "Zoom", "performZoom:", "")
 	win.app->setMainMenu(bar)
 }
 
@@ -406,6 +479,9 @@ main :: proc() {
 		// draws the first frame for the last window size, so all glyphs, icons and pages are ready.
 		early := thread.create_and_start_with_data(&target, proc(target: rawptr) {
 			NS.scoped_autoreleasepool()
+			// the view tells about changes, but the first frame is drawn before there is one
+			style := NS.UserDefaults.standardUserDefaults()->stringForKey(NS.AT("AppleInterfaceStyle"))
+			theme = style != nil && style->odinString() == "Dark" ? &DARK : &LIGHT
 			app_init((^string)(target)^)
 			if s, err := os.read_entire_file(session_path("size"), context.temp_allocator); err == nil {
 				w, _, h := strings.partition(string(s), " ")
@@ -428,8 +504,7 @@ main :: proc() {
 		win.window->setTitlebarAppearsTransparent(true)
 		win.window->setTabbingMode(.Disallowed)
 		win.window->setMinSize({600, 400})
-		win.window->setAppearance(NS.Appearance.appearanceNamed(NS.AppearanceNameDarkAqua))
-		win.window->setAcceptsMouseMovedEvents(true)
+			win.window->setAcceptsMouseMovedEvents(true)
 		win.window->setFrameAutosaveName(NS.AT("slab"))
 
 		view := (^NS.View)(ObjC.class_createInstance(make_view_class(), 0))->initWithFrame({{0, 0}, win.window->contentLayoutRect().size})

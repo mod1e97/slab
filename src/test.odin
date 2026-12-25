@@ -129,6 +129,7 @@ test_run :: proc(script: string) {
 			input.scroll = {0, -dy}
 			frame_build()
 		case "case": app.match_case = rest == "on"
+		case "theme": theme = rest == "light" ? &LIGHT : &DARK
 		case "view": show_view(rest == "git" ? .Git : rest == "search" ? .Search : .Files)
 		case "message":
 			set_field(&app.commit, unescape(rest))

@@ -11,6 +11,7 @@ for t in $all; do (
 	echo $? >"$tmp/$t.code"
 ) & done; wait
 status=0
+test/contrast.py || status=1
 for t in $all; do
 	echo "== $t"; cat "$tmp/$t.log"
 	[ "$(cat "$tmp/$t.code")" = 0 ] || status=1

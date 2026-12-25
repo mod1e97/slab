@@ -8,32 +8,66 @@ import "core:math"
 import "core:strings"
 import "core:time"
 
-C_PANEL :: Color{0x1a, 0x1a, 0x1a, 255}
-C_EDITOR :: Color{0x11, 0x13, 0x15, 255}
-C_ACCENT :: Color{0x61, 0x83, 0x92, 255}
-C_SELECTED :: Color{0x2c, 0x2e, 0x2f, 255}
-C_HOVER :: Color{0x24, 0x25, 0x26, 255}
-C_LINE :: Color{0x1b, 0x1e, 0x20, 255}
-C_BORDER :: Color{0x23, 0x25, 0x24, 255}
-C_THUMB :: Color{0x61, 0x61, 0x61, 110}
-C_TEXT :: Color{0xbf, 0xbf, 0xbf, 255}
-C_BRIGHT :: Color{0xe6, 0xe8, 0xea, 255}
-C_DIM :: Color{0x8b, 0x8e, 0x8d, 255}
-C_FAINT :: Color{0x5c, 0x60, 0x62, 255}
-C_BUTTON :: Color{0x21, 0x41, 0x51, 255}
-C_BUTTON_HOT :: Color{0x2a, 0x52, 0x66, 255}
-C_FIELD :: Color{0x12, 0x14, 0x16, 255}
-C_SELECTION :: Color{0x27, 0x4a, 0x68, 255}
-C_MATCH :: Color{0x6b, 0x52, 0x1c, 255}
-C_CARET :: Color{0xe6, 0xed, 0xf3, 255}
-C_GUIDE :: Color{0x26, 0x29, 0x2b, 255}
-C_ADDED :: Color{0x7f, 0xb7, 0x85, 255}
-C_MODIFIED :: Color{0xb0, 0x92, 0x68, 255}
-C_DELETED :: Color{0xc7, 0x4e, 0x39, 255}
-C_BLUE :: Color{0x56, 0xa3, 0xfb, 255}
-C_PURPLE :: Color{0xae, 0x7d, 0xd7, 255}
-BRACKETS := [3]Color{{0xef, 0xcf, 0x34, 255}, {0xc8, 0x82, 0xc5, 255}, {0x56, 0xa3, 0xfb, 255}}
-LANES := [6]Color{C_BLUE, C_PURPLE, {0xe0, 0x9a, 0x4f, 255}, {0x6c, 0xc0, 0x8b, 255}, {0xe0, 0x6c, 0x8b, 255}, {0x5f, 0xc4, 0xcf, 255}}
+Hue :: enum u8 {Blue, Purple, Orange, Green, Pink, Cyan, Yellow, Red} // the first six are also the lanes of the graph
+Theme :: struct {
+	panel, editor, field:           Color,
+	hover, selected, line:          Color, // backgrounds of rows
+	border, outline, guide, accent: Color, // outline is for fields, which must be found without their text
+	thumb, shade:                   Color,
+	bright, text, dim, faint:       Color,
+	button, button_hot:             Color,
+	selection, match, caret:        Color,
+	added, modified, deleted:       Color,
+	diff, diff_strong:              [2]Color, // old side, new side
+	hue:                            [Hue]Color,
+	brackets:                       [3]Color,
+	tokens:                         [Token_Kind]Color,
+}
+
+// All text is at least 4.5:1 on what it is drawn on. test/contrast.py checks it.
+DARK := Theme{
+	panel = {0x1a, 0x1a, 0x1a, 255}, editor = {0x11, 0x13, 0x15, 255}, field = {0x12, 0x14, 0x16, 255},
+	hover = {0x22, 0x23, 0x24, 255}, selected = {0x2c, 0x2e, 0x2f, 255}, line = {0x1b, 0x1e, 0x20, 255},
+	border = {0x2a, 0x2c, 0x2c, 255}, outline = {0x68, 0x6c, 0x6e, 255}, guide = {0x26, 0x29, 0x2b, 255}, accent = {0x6f, 0xa3, 0xb8, 255},
+	thumb = {0x90, 0x90, 0x90, 110}, shade = {0, 0, 0, 110},
+	bright = {0xe6, 0xe8, 0xea, 255}, text = {0xc4, 0xc5, 0xc5, 255}, dim = {0x9c, 0xa0, 0xa0, 255}, faint = {0x8a, 0x8e, 0x90, 255},
+	button = {0x21, 0x41, 0x51, 255}, button_hot = {0x2a, 0x52, 0x66, 255},
+	selection = {0x27, 0x4a, 0x68, 255}, match = {0x5c, 0x46, 0x18, 255}, caret = {0xe6, 0xed, 0xf3, 255},
+	added = {0x7f, 0xb7, 0x85, 255}, modified = {0xc2, 0xa0, 0x70, 255}, deleted = {0xe8, 0x7a, 0x66, 255},
+	diff = {{0x3a, 0x1c, 0x1c, 255}, {0x17, 0x30, 0x20, 255}}, diff_strong = {{0x6a, 0x28, 0x28, 255}, {0x20, 0x50, 0x31, 255}},
+	hue = {
+		.Blue = {0x56, 0xa3, 0xfb, 255}, .Purple = {0xb9, 0x8d, 0xe0, 255}, .Orange = {0xe0, 0x9a, 0x4f, 255}, .Green = {0x6c, 0xc0, 0x8b, 255},
+		.Pink = {0xe6, 0x7f, 0x9b, 255}, .Cyan = {0x5f, 0xc4, 0xcf, 255}, .Yellow = {0xd9, 0xc3, 0x4a, 255}, .Red = {0xe8, 0x82, 0x62, 255},
+	},
+	brackets = {{0xef, 0xcf, 0x34, 255}, {0xc8, 0x82, 0xc5, 255}, {0x56, 0xa3, 0xfb, 255}},
+	tokens = {
+		.Text = {0xe6, 0xed, 0xf3, 255}, .Keyword = {0xff, 0x7b, 0x72, 255}, .String = {0xa5, 0xd6, 0xff, 255}, .Number = {0x79, 0xc0, 0xff, 255},
+		.Comment = {0x9a, 0xa3, 0xad, 255}, .Function = {0xd2, 0xa8, 0xff, 255}, .Type = {0xff, 0xa6, 0x57, 255}, .Const = {0x79, 0xc0, 0xff, 255},
+		.Variable = {0xff, 0xa6, 0x57, 255}, .Tag = {0x7e, 0xe7, 0x87, 255}, .Punct = {0xc9, 0xd1, 0xd9, 255},
+	},
+}
+LIGHT := Theme{
+	panel = {0xf3, 0xf4, 0xf5, 255}, editor = {0xff, 0xff, 0xff, 255}, field = {0xff, 0xff, 0xff, 255},
+	hover = {0xe8, 0xeb, 0xed, 255}, selected = {0xdc, 0xe1, 0xe4, 255}, line = {0xf2, 0xf5, 0xf7, 255},
+	border = {0xd6, 0xd9, 0xdb, 255}, outline = {0x84, 0x89, 0x8c, 255}, guide = {0xe3, 0xe6, 0xe8, 255}, accent = {0x2a, 0x6b, 0x8a, 255},
+	thumb = {0x50, 0x55, 0x58, 110}, shade = {0x20, 0x28, 0x2c, 50},
+	bright = {0x14, 0x16, 0x18, 255}, text = {0x33, 0x37, 0x39, 255}, dim = {0x4d, 0x52, 0x55, 255}, faint = {0x5b, 0x60, 0x64, 255},
+	button = {0xbf, 0xd8, 0xe4, 255}, button_hot = {0xab, 0xcb, 0xdb, 255},
+	selection = {0xb4, 0xd5, 0xf0, 255}, match = {0xf7, 0xdd, 0x94, 255}, caret = {0x14, 0x16, 0x18, 255},
+	added = {0x1c, 0x66, 0x33, 255}, modified = {0x7a, 0x4e, 0x0a, 255}, deleted = {0xa8, 0x2a, 0x1b, 255},
+	diff = {{0xff, 0xe9, 0xe7, 255}, {0xdf, 0xf6, 0xe4, 255}}, diff_strong = {{0xff, 0xc9, 0xc4, 255}, {0xa9, 0xe6, 0xb8, 255}},
+	hue = {
+		.Blue = {0x1a, 0x5f, 0xb8, 255}, .Purple = {0x7d, 0x42, 0xb0, 255}, .Orange = {0x98, 0x4c, 0x05, 255}, .Green = {0x1c, 0x6b, 0x37, 255},
+		.Pink = {0xab, 0x2a, 0x55, 255}, .Cyan = {0x0b, 0x64, 0x72, 255}, .Yellow = {0x74, 0x5a, 0x00, 255}, .Red = {0xa8, 0x34, 0x1c, 255},
+	},
+	brackets = {{0x80, 0x5e, 0x00, 255}, {0x96, 0x32, 0x92, 255}, {0x0b, 0x57, 0xb0, 255}},
+	tokens = {
+		.Text = {0x1f, 0x23, 0x28, 255}, .Keyword = {0xb8, 0x1c, 0x28, 255}, .String = {0x0a, 0x30, 0x69, 255}, .Number = {0x05, 0x50, 0xae, 255},
+		.Comment = {0x54, 0x5d, 0x68, 255}, .Function = {0x72, 0x45, 0xc8, 255}, .Type = {0x8c, 0x35, 0x00, 255}, .Const = {0x05, 0x50, 0xae, 255},
+		.Variable = {0x8c, 0x35, 0x00, 255}, .Tag = {0x11, 0x5c, 0x28, 255}, .Punct = {0x1f, 0x23, 0x28, 255},
+	},
+}
+theme := &DARK
 
 LANG_NAMES := [Lang]string{
 	.Plain = "Plain Text", .Ts = "TypeScript", .Php = "PHP", .Odin = "Odin", .C = "C", .Go = "Go", .Rust = "Rust", .Swift = "Swift",
@@ -53,7 +87,7 @@ ui :: proc() {
 	follow_tab()
 	if !input.down do app.drag = nil
 	w, h := gfx.size.x, gfx.size.y
-	fill({0, 0, w, h}, C_EDITOR)
+	fill({0, 0, w, h}, theme.editor)
 
 	// While the palette is open the rest sees no mouse.
 	mouse, pressed, right, middle, scroll := input.mouse, input.pressed, input.right_pressed, input.middle_pressed, input.scroll
@@ -61,15 +95,15 @@ ui :: proc() {
 	if pal do input.mouse, input.pressed, input.right_pressed, input.middle_pressed, input.scroll = {-1, -1}, false, false, false, {}
 
 	side_w := app.side_hidden ? 0 : min(app.side_w, w - 200)
-	fill({0, 0, w, TITLE_H}, C_PANEL)
+	fill({0, 0, w, TITLE_H}, theme.panel)
 	title := app.root == "" ? "slab" : base_name(app.root)
 	if app.multi {
 		title = app.git.name
 		if app.git.status != nil do title = fmt.tprintf("%s — %s", title, app.git.status.branch)
 	}
-	text(FONT_UI, title, w*0.5 - text_width(FONT_UI, title)*0.5, 0, TITLE_H, C_DIM)
+	text(FONT_UI, title, w*0.5 - text_width(FONT_UI, title)*0.5, 0, TITLE_H, theme.dim)
 	toggle := Rect{w - 36, 0, 28, TITLE_H}
-	icon("sidebar.right", toggle, hot(toggle) ? C_BRIGHT : C_DIM, 13)
+	icon("sidebar.right", toggle, hot(toggle) ? theme.bright : theme.dim, 13)
 	if clicked(toggle) do app.side_hidden = !app.side_hidden
 	else if clicked({80, 0, w - 80, TITLE_H}) do win.drag_window = true // left of that are the close, minimize and zoom buttons
 
@@ -97,12 +131,12 @@ ui :: proc() {
 	if side_w > 0 {
 		side := Rect{w - side_w, TITLE_H, side_w, h - TITLE_H - STATUS_H}
 		old := push_clip(side)
-		fill(side, C_PANEL)
-		fill({side.x, side.y, 1, side.h}, C_BORDER)
+		fill(side, theme.panel)
+		fill({side.x, side.y, 1, side.h}, theme.border)
 		side_ui({side.x + 1, side.y, side.w - 1, side.h})
 		gfx.clip = old
 		if app.drag == &app.side_w || app.drag == nil && hot(edge) {
-			fill({side.x - 1, side.y, 3, side.h}, C_ACCENT)
+			fill({side.x - 1, side.y, 3, side.h}, theme.accent)
 			win.cursor = .Resize
 		}
 	}
@@ -159,23 +193,23 @@ scrollbar :: proc(r: Rect, value: ^f32, content: f32) { // drawn after the conte
 	limit := content - r.h
 	if limit <= 0 || !(hot(r) || app.drag == value) do return
 	size := max(r.h*r.h/content, 28)
-	color := C_THUMB
+	color := theme.thumb
 	if app.drag == value do color.a = 200
 	fill({r.x + r.w - 9, r.y + value^/limit*(r.h - size), 7, size}, color, 3)
 }
 
 icon_button :: proc(name: string, r: Rect, size: f32 = 12, on := false) -> bool {
 	h := hot(r)
-	if h || on do fill(r, on ? C_BUTTON : C_SELECTED, 4)
-	icon(name, r, h || on ? C_BRIGHT : C_DIM, size)
+	if h || on do fill(r, on ? theme.button : theme.selected, 4)
+	icon(name, r, h || on ? theme.bright : theme.dim, size)
 	return clicked(r)
 }
 
 // A text field. The UI font is proportional, so positions are measured.
 field_ui :: proc(b: ^Buffer, r: Rect, focus: Focus, hint: string) {
 	on := app.focus == focus
-	fill(r, on ? C_ACCENT : C_SELECTED, 4)
-	fill({r.x + 1, r.y + 1, r.w - 2, r.h - 2}, C_FIELD, 3)
+	fill(r, on ? theme.accent : theme.outline, 4)
+	fill({r.x + 1, r.y + 1, r.w - 2, r.h - 2}, theme.field, 3)
 	in_ := Rect{r.x + 7, r.y + 3, r.w - 14, r.h - 6}
 	old := push_clip(in_); defer gfx.clip = old
 	LINE :: 18
@@ -211,7 +245,7 @@ field_ui :: proc(b: ^Buffer, r: Rect, focus: Focus, hint: string) {
 	if on do b.scroll.y = clamp(b.scroll.y, f32(cl + 1)*LINE - in_.h, f32(cl)*LINE)
 	b.scroll.y = clamp(b.scroll.y, 0, max(f32(len(b.lines))*LINE - in_.h, 0))
 
-	if len(b.text) == 0 && !(on && win.marked != "") do text(FONT_UI, hint, in_.x, top, LINE, C_FAINT, in_.x + in_.w)
+	if len(b.text) == 0 && !(on && win.marked != "") do text(FONT_UI, hint, in_.x, top, LINE, theme.faint, in_.x + in_.w)
 	lo, hi := selection(b)
 	for l in 0 ..< len(b.lines) {
 		y := top + f32(l)*LINE - b.scroll.y
@@ -219,31 +253,31 @@ field_ui :: proc(b: ^Buffer, r: Rect, focus: Focus, hint: string) {
 		start, end := b.lines[l], line_end(b, l)
 		if on && lo < hi && lo <= end && hi > start {
 			x0, x1 := x_of(b, max(lo, start)), x_of(b, min(hi, end))
-			fill({in_.x + x0 - b.scroll.x, y, max(x1 - x0, 4), LINE}, C_SELECTION)
+			fill({in_.x + x0 - b.scroll.x, y, max(x1 - x0, 4), LINE}, theme.selection)
 		}
-		text(FONT_UI, string(b.text[start:end]), in_.x - b.scroll.x, y, LINE, C_BRIGHT)
+		text(FONT_UI, string(b.text[start:end]), in_.x - b.scroll.x, y, LINE, theme.bright)
 	}
 	if on {
 		app.caret = {in_.x + cx - b.scroll.x, top + f32(cl)*LINE - b.scroll.y, 1, LINE}
 		if win.marked != "" do marked_ui(FONT_UI)
-		else do fill(app.caret, C_CARET)
+		else do fill(app.caret, theme.caret)
 	}
 }
 
 marked_ui :: proc(font: Font_Id) { // text still being composed, drawn over what follows
 	c := app.caret
 	w := text_width(font, win.marked)
-	fill({c.x, c.y, w, c.h}, C_SELECTED)
-	text(font, win.marked, c.x, c.y, c.h, C_BRIGHT)
-	fill({c.x, c.y + c.h - 1, w, 1}, C_BRIGHT)
+	fill({c.x, c.y, w, c.h}, theme.selected)
+	text(font, win.marked, c.x, c.y, c.h, theme.bright)
+	fill({c.x, c.y + c.h - 1, w, 1}, theme.bright)
 }
 
 mark_color :: proc(m: u8, base: Color) -> Color {
 	switch m {
-	case 'M', 'T': return C_MODIFIED
-	case 'U', 'A', 'R', 'C' + 32: return C_ADDED
-	case 'D', 'C': return C_DELETED
-	case '!': return C_FAINT
+	case 'M', 'T': return theme.modified
+	case 'U', 'A', 'R', 'C' + 32: return theme.added
+	case 'D', 'C': return theme.deleted
+	case '!': return theme.faint
 	}
 	return base
 }
@@ -251,23 +285,23 @@ mark_color :: proc(m: u8, base: Color) -> Color {
 file_icon :: proc(name: string, r: Rect) { // a small colored letter pair says more than a generic glyph
 	at := strings.last_index_byte(name, '.')
 	ext := name[at + 1:]
-	tag, color := "≡", C_DIM
+	tag, color := "≡", theme.dim
 	switch ext {
-	case "ts", "mts", "cts": tag, color = "TS", {0x4f, 0x9a, 0xd6, 255}
-	case "js", "mjs", "cjs": tag, color = "JS", {0xd9, 0xc3, 0x4a, 255}
-	case "tsx", "jsx": tag, color = "⚛", {0x55, 0xb9, 0xd1, 255}
-	case "php": tag, color = "<>", {0x9a, 0x86, 0xd0, 255}
-	case "json", "jsonc", "lock": tag, color = "{}", {0xd9, 0xc3, 0x4a, 255}
-	case "css", "scss": tag, color = "#", {0x4f, 0x9a, 0xd6, 255}
-	case "html", "vue", "svelte", "xml", "svg": tag, color = "<>", {0xdd, 0x7a, 0x4a, 255}
-	case "md", "mdx": tag, color = "M↓", {0x6a, 0xa6, 0xc8, 255}
-	case "odin", "c", "h", "go", "rs", "swift", "metal": tag, color = "C", {0x5f, 0x9e, 0xc7, 255}
-	case "py": tag, color = "PY", {0x5a, 0x9a, 0xc8, 255}
-	case "sh", "bash", "zsh", "env": tag, color = "$", {0x7f, 0xb7, 0x85, 255}
-	case "yml", "yaml", "toml": tag, color = "Y", {0xb0, 0x7c, 0xc6, 255}
-	case "sql": tag, color = "DB", {0xd0, 0x8a, 0x9a, 255}
-	case "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf": tag, color = "▣", {0xa0, 0x7c, 0xc6, 255}
-	case "gitignore", "gitattributes", "gitmodules": tag, color = "◆", {0xd0, 0x6a, 0x4a, 255}
+	case "ts", "mts", "cts": tag, color = "TS", theme.hue[.Blue]
+	case "js", "mjs", "cjs": tag, color = "JS", theme.hue[.Yellow]
+	case "tsx", "jsx": tag, color = "⚛", theme.hue[.Cyan]
+	case "php": tag, color = "<>", theme.hue[.Purple]
+	case "json", "jsonc", "lock": tag, color = "{}", theme.hue[.Yellow]
+	case "css", "scss": tag, color = "#", theme.hue[.Blue]
+	case "html", "vue", "svelte", "xml", "svg": tag, color = "<>", theme.hue[.Orange]
+	case "md", "mdx": tag, color = "M↓", theme.hue[.Cyan]
+	case "odin", "c", "h", "go", "rs", "swift", "metal": tag, color = "C", theme.hue[.Blue]
+	case "py": tag, color = "PY", theme.hue[.Blue]
+	case "sh", "bash", "zsh", "env": tag, color = "$", theme.hue[.Green]
+	case "yml", "yaml", "toml": tag, color = "Y", theme.hue[.Purple]
+	case "sql": tag, color = "DB", theme.hue[.Pink]
+	case "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf": tag, color = "▣", theme.hue[.Purple]
+	case "gitignore", "gitattributes", "gitmodules": tag, color = "◆", theme.hue[.Red]
 	}
 	text(FONT_TAG, tag, r.x + (r.w - text_width(FONT_TAG, tag))*0.5, r.y, r.h, color)
 }
@@ -287,8 +321,8 @@ tab_repo :: proc(tab: Tab) -> string {
 }
 
 tabs_ui :: proc(r: Rect) {
-	fill(r, C_PANEL)
-	fill({r.x, r.y + r.h - 1, r.w, 1}, C_BORDER)
+	fill(r, theme.panel)
+	fill({r.x, r.y + r.h - 1, r.w, 1}, theme.border)
 	width :: proc(t: Tab) -> f32 {
 		name := t.buf != nil ? base_name(t.buf.path) : fmt.tprintf("%s (%s)", base_name(t.diff.path), t.diff.label)
 		repo := tab_repo(t)
@@ -313,18 +347,18 @@ tabs_ui :: proc(r: Rect) {
 		on := i == app.active
 		path := t.buf != nil ? t.buf.path : t.diff.path
 		if on {
-			fill(tr, C_EDITOR)
-			fill({tr.x, tr.y, tr.w, 1}, C_ACCENT)
+			fill(tr, theme.editor)
+			fill({tr.x, tr.y, tr.w, 1}, theme.accent)
 		}
-		fill({tr.x + tr.w - 1, tr.y, 1, tr.h}, C_BORDER)
+		fill({tr.x + tr.w - 1, tr.y, 1, tr.h}, theme.border)
 		file_icon(base_name(path), {tr.x + 9, tr.y, 18, tr.h})
-		color := mark_color(mark_of(path), on ? C_BRIGHT : C_DIM)
+		color := mark_color(mark_of(path), on ? theme.bright : theme.dim)
 		if t.preview do color.a = 190
 		name := t.buf != nil ? base_name(path) : fmt.tprintf("%s (%s)", base_name(path), t.diff.label)
 		end := text(FONT_UI, name, tr.x + 32, tr.y, tr.h, color)
-		if repo := tab_repo(t); repo != "" do text(FONT_SMALL, repo, end + 8, tr.y, tr.h, C_DIM)
+		if repo := tab_repo(t); repo != "" do text(FONT_SMALL, repo, end + 8, tr.y, tr.h, theme.dim)
 		cr := Rect{tr.x + tr.w - 27, tr.y + 8, 19, 19}
-		if t.buf != nil && t.buf.dirty && !hot(cr) do fill({cr.x + 6, cr.y + 6, 8, 8}, C_TEXT, 4)
+		if t.buf != nil && t.buf.dirty && !hot(cr) do fill({cr.x + 6, cr.y + 6, 8, 8}, theme.text, 4)
 		else if on || hot(tr) {
 			if icon_button("xmark", cr, 9) {
 				close = i
@@ -351,21 +385,21 @@ welcome_ui :: proc(r: Rect) {
 	if app.root != "" && !app.multi do lines = lines[:4]
 	y := r.y + r.h*0.5 - f32(len(lines))*14
 	for s in lines {
-		text(FONT_UI, s, r.x + r.w*0.5 - text_width(FONT_UI, s)*0.5, y, 28, C_DIM)
+		text(FONT_UI, s, r.x + r.w*0.5 - text_width(FONT_UI, s)*0.5, y, 28, theme.dim)
 		y += 28
 	}
 	if app.root == "" && clicked(r) do win.open_dialog = true
 }
 
 status_ui :: proc(r: Rect) {
-	fill(r, C_PANEL)
-	fill({r.x, r.y, r.w, 1}, C_BORDER)
+	fill(r, theme.panel)
+	fill({r.x, r.y, r.w, 1}, theme.border)
 	x := r.x + 10
 	item :: proc(s: string, x: f32, r: Rect) -> (end: f32, hit: bool) {
 		w := text_width(FONT_SMALL, s) + 14
 		b := Rect{x, r.y + 1, w, r.h - 1}
-		if hot(b) do fill(b, C_SELECTED)
-		text(FONT_SMALL, s, x + 7, r.y, r.h, hot(b) ? C_BRIGHT : C_DIM)
+		if hot(b) do fill(b, theme.selected)
+		text(FONT_SMALL, s, x + 7, r.y, r.h, hot(b) ? theme.bright : theme.dim)
 		return x + w, clicked(b)
 	}
 	if app.multi {
@@ -375,7 +409,7 @@ status_ui :: proc(r: Rect) {
 		x += 7
 	}
 	if s := app.git.status; s != nil {
-		icon("arrow.triangle.branch", {x, r.y, 14, r.h}, C_DIM, 10)
+		icon("arrow.triangle.branch", {x, r.y, 14, r.h}, theme.dim, 10)
 		hit: bool
 		x, hit = item(s.branch, x + 12, r)
 		if hit do open_palette(.Branches)
@@ -384,7 +418,7 @@ status_ui :: proc(r: Rect) {
 			if hit do sync_now()
 		}
 	}
-	if app.op_running != "" do text(FONT_SMALL, fmt.tprintf("%s…", app.op_running), x + 7, r.y, r.h, C_TEXT)
+	if app.op_running != "" do text(FONT_SMALL, fmt.tprintf("%s…", app.op_running), x + 7, r.y, r.h, theme.text)
 	if b := active_buffer(); b != nil && !b.binary {
 		line := line_at(b, b.cursor)
 		lo, hi := selection(b)
@@ -394,9 +428,9 @@ status_ui :: proc(r: Rect) {
 		lang := LANG_NAMES[b.lang]
 		rx := r.x + r.w - 10
 		rx -= text_width(FONT_SMALL, lang) + 14
-		text(FONT_SMALL, lang, rx, r.y, r.h, C_DIM)
+		text(FONT_SMALL, lang, rx, r.y, r.h, theme.dim)
 		rx -= text_width(FONT_SMALL, info) + 14
-		text(FONT_SMALL, info, rx, r.y, r.h, C_DIM)
+		text(FONT_SMALL, info, rx, r.y, r.h, theme.dim)
 		rx -= text_width(FONT_SMALL, pos) + 14
 		_, hit := item(pos, rx - 7, r)
 		if hit do open_palette(.Files, initial = ":")
@@ -411,11 +445,11 @@ notice_ui :: proc() {
 	w = min(w, gfx.size.x - 40)
 	h := f32(len(lines))*18 + 18
 	r := Rect{gfx.size.x - w - 16, gfx.size.y - STATUS_H - h - 14, w, h}
-	fill({r.x - 1, r.y - 1, r.w + 2, r.h + 2}, C_ACCENT, 7)
-	fill(r, C_SELECTED, 6)
-	for l, i in lines do text(FONT_UI, l, r.x + 14, r.y + 9 + f32(i)*18, 18, C_BRIGHT, r.x + r.w - 34)
+	fill({r.x - 1, r.y - 1, r.w + 2, r.h + 2}, theme.accent, 7)
+	fill(r, theme.selected, 6)
+	for l, i in lines do text(FONT_UI, l, r.x + 14, r.y + 9 + f32(i)*18, 18, theme.bright, r.x + r.w - 34)
 	if inside(r, input.mouse) && input.pressed do app.notice_until = time.tick_now()
-	icon("xmark", {r.x + r.w - 28, r.y + 7, 20, 20}, C_DIM, 9)
+	icon("xmark", {r.x + r.w - 28, r.y + 7, 20, 20}, theme.dim, 9)
 }
 
 // --- code
@@ -429,22 +463,22 @@ code_line :: proc(lang: Lang, s: string, state: u8, x, y: f32, depth: int) {
 	right := gfx.clip.x + gfx.clip.w
 	for t in tokens {
 		if x + f32(col)*gfx.cell > right do break
-		if t.start > at do col = code_text(s[at:t.start], x, col, y, C_TEXT)
+		if t.start > at do col = code_text(s[at:t.start], x, col, y, theme.text)
 		if t.kind == .Punct {
 			for i in t.start ..< t.end {
 				c := s[i]
-				color := TOKEN_COLORS[.Punct]
+				color := theme.tokens[.Punct]
 				switch c {
 				case '(', '[', '{':
-					color = BRACKETS[max(depth, 0)%3]
+					color = theme.brackets[max(depth, 0)%3]
 					depth += 1
 				case ')', ']', '}':
 					depth -= 1
-					color = BRACKETS[max(depth, 0)%3]
+					color = theme.brackets[max(depth, 0)%3]
 				}
 				col = code_text(s[i:i + 1], x, col, y, color)
 			}
-		} else do col = code_text(s[t.start:t.end], x, col, y, TOKEN_COLORS[t.kind])
+		} else do col = code_text(s[t.start:t.end], x, col, y, theme.tokens[t.kind])
 		at = t.end
 	}
 }
@@ -467,19 +501,19 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 	r := r
 	if b.binary {
 		s := "This file is binary, so it is not shown."
-		text(FONT_UI, s, r.x + (r.w - text_width(FONT_UI, s))*0.5, r.y, r.h, C_DIM)
+		text(FONT_UI, s, r.x + (r.w - text_width(FONT_UI, s))*0.5, r.y, r.h, theme.dim)
 		return
 	}
 	crumbs := under(b.path, app.root) ? b.path[len(app.root) + 1:] : b.path
 	nice, _ := strings.replace_all(crumbs, "/", "  ›  ", context.temp_allocator)
-	text(FONT_SMALL, nice, r.x + 16, r.y, 22, C_DIM, r.x + r.w - 16)
+	text(FONT_SMALL, nice, r.x + 16, r.y, 22, theme.dim, r.x + r.w - 16)
 	r.y += 22
 	r.h -= 22
 
 	if b.conflict || b.save_error {
 		bar := Rect{r.x, r.y, r.w, 32}
-		fill(bar, C_MATCH)
-		text(FONT_UI, b.conflict ? "This file changed on disk while you were editing it." : "This file could not be saved.", bar.x + 16, bar.y, bar.h, C_BRIGHT)
+		fill(bar, theme.match)
+		text(FONT_UI, b.conflict ? "This file changed on disk while you were editing it." : "This file could not be saved.", bar.x + 16, bar.y, bar.h, theme.bright)
 		reload := Rect{bar.x + bar.w - 250, bar.y + 4, 90, 24}
 		keep := Rect{bar.x + bar.w - 150, bar.y + 4, 136, 24}
 		if b.conflict {
@@ -578,8 +612,8 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 		y := r.y + f32(l)*lh - b.scroll.y
 		s := line_string(b, l)
 		start := b.lines[l]
-		if l == cur_line && focus && lo == hi do fill({r.x, y, r.w, lh}, C_LINE)
-		line_number(l + 1, tx - 18, y, l == cur_line ? C_TEXT : C_FAINT)
+		if l == cur_line && focus && lo == hi do fill({r.x, y, r.w, lh}, theme.line)
+		line_number(l + 1, tx - 18, y, l == cur_line ? theme.text : theme.faint)
 		saved := push_clip(text_clip)
 
 		// indentation guides continue through blank lines
@@ -587,7 +621,7 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 		indent := len(lead) == len(s) ? guide_indent : col_of(lead, len(lead))
 		guide_indent = indent
 		step := b.tabs ? TAB_CELLS : max(b.indent, 2)
-		for c := 0; c < indent; c += step do fill({x0 + f32(c)*cell, y, 1, lh}, C_GUIDE)
+		for c := 0; c < indent; c += step do fill({x0 + f32(c)*cell, y, 1, lh}, theme.guide)
 
 		mark_range :: proc(s: string, from, to: int, x, y: f32, color: Color, newline := false) {
 			c0, c1 := col_of(s, from), col_of(s, to)
@@ -596,11 +630,11 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 		if app.find_open && needle != "" && len(s) < LEX_LIMIT {
 			bytes := transmute([]u8)s
 			for at := find_next(bytes, needle, 0, app.match_case); at >= 0; at = find_next(bytes, needle, at + len(needle), app.match_case) {
-				mark_range(s, at, at + len(needle), x0, y, C_MATCH)
+				mark_range(s, at, at + len(needle), x0, y, theme.match)
 			}
 		}
-		if lo < hi && lo <= start + len(s) && hi > start do mark_range(s, max(lo - start, 0), min(hi - start, len(s)), x0, y, C_SELECTION, hi > start + len(s))
-		for p in ([2]int{bracket, partner}) do if p >= start && p < start + len(s) && partner >= 0 do mark_range(s, p - start, p - start + 1, x0, y, C_SELECTED)
+		if lo < hi && lo <= start + len(s) && hi > start do mark_range(s, max(lo - start, 0), min(hi - start, len(s)), x0, y, theme.selection, hi > start + len(s))
+		for p in ([2]int{bracket, partner}) do if p >= start && p < start + len(s) && partner >= 0 do mark_range(s, p - start, p - start + 1, x0, y, theme.selected)
 
 		code_line(b.lang, s, b.states[l], x0, y, depth)
 		depth += int(b.nest[l])
@@ -611,29 +645,29 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 			if focus {
 				app.caret = caret
 				if win.marked != "" do marked_ui(FONT_CODE)
-				else do fill(caret, C_CARET)
+				else do fill(caret, theme.caret)
 			}
 			if app.blame != nil && app.blame.ok && app.blame.message != "" && app.blame.n == l + 1 && !b.dirty {
 				end := x0 + f32(col_of(s, len(s)) + 4)*cell
-				text(FONT_SMALL, app.blame.message, end, y, lh, C_FAINT, r.x + r.w - 16)
+				text(FONT_SMALL, app.blame.message, end, y, lh, theme.faint, r.x + r.w - 16)
 			}
 		}
 		gfx.clip = saved
 	}
 
 	if sticks > 0 {
-		fill({r.x, r.y, r.w, sticky_h}, C_EDITOR)
+		fill({r.x, r.y, r.w, sticky_h}, theme.editor)
 		for l, i in stick[:sticks] {
 			y := r.y + f32(i)*lh
-			if hot({r.x, y, r.w - 10, lh}) do fill({r.x, y, r.w, lh}, C_HOVER)
-			line_number(l + 1, tx - 18, y, C_FAINT)
+			if hot({r.x, y, r.w - 10, lh}) do fill({r.x, y, r.w, lh}, theme.hover)
+			line_number(l + 1, tx - 18, y, theme.faint)
 			d := 0
 			for n in b.nest[:l] do d += int(n)
 			saved := push_clip(text_clip)
 			code_line(b.lang, line_string(b, l), b.states[l], x0, y, d)
 			gfx.clip = saved
 		}
-		fill({r.x, r.y + sticky_h, r.w, 1}, C_BORDER)
+		fill({r.x, r.y + sticky_h, r.w, 1}, theme.border)
 	}
 	scrollbar(r, &b.scroll.y, content)
 	if app.find_open do find_ui(r, draw = true)
@@ -702,8 +736,8 @@ matching_bracket :: proc(b: ^Buffer) -> (at, partner: int) {
 }
 
 button :: proc(label: string, r: Rect, enabled := true) -> bool {
-	fill(r, enabled && hot(r) ? C_BUTTON_HOT : C_BUTTON, 4)
-	text(FONT_UI, label, r.x + (r.w - text_width(FONT_UI, label))*0.5, r.y, r.h, enabled ? C_BRIGHT : C_DIM, r.x + r.w)
+	fill(r, enabled && hot(r) ? theme.button_hot : theme.button, 4)
+	text(FONT_UI, label, r.x + (r.w - text_width(FONT_UI, label))*0.5, r.y, r.h, enabled ? theme.bright : theme.dim, r.x + r.w)
 	return enabled && clicked(r)
 }
 
@@ -724,8 +758,8 @@ find_ui :: proc(r: Rect, draw := false) {
 	}
 	if draw && inside(p, input.mouse) do win.cursor = .Arrow
 	_ = drag
-	fill({p.x - 1, p.y - 1, p.w + 2, p.h + 2}, C_BORDER, 7)
-	fill(p, C_PANEL, 6)
+	fill({p.x - 1, p.y - 1, p.w + 2, p.h + 2}, theme.border, 7)
+	fill(p, theme.panel, 6)
 	fw := p.w - 172
 	field_ui(&app.find, {p.x + 8, p.y + 7, fw, 26}, .Find, "Find")
 	field_ui(&app.replace, {p.x + 8, p.y + 37, fw, 26}, .Replace, "Replace")
@@ -741,7 +775,7 @@ find_ui :: proc(r: Rect, draw := false) {
 			if i == lo do at = n
 		}
 		s := needle == "" ? "" : n == 0 ? "No results" : at > 0 ? fmt.tprintf("%d of %d", at, n) : fmt.tprintf("%d found", n)
-		text(FONT_SMALL, s, x, p.y + 7, 26, n == 0 ? C_MODIFIED : C_DIM, x + 66)
+		text(FONT_SMALL, s, x, p.y + 7, 26, n == 0 ? theme.modified : theme.dim, x + 66)
 	}
 	if icon_button("textformat", {p.x + p.w - 90, p.y + 9, 20, 22}, 11, app.match_case) {
 		app.match_case = !app.match_case
@@ -766,19 +800,19 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 	for c, i in d.changed do if c && (i == 0 || !d.changed[i - 1]) do changes += 1
 	head := Rect{r.x, r.y, r.w, 28}
 	rel := under(d.path, app.multi ? app.root : d.repo) ? d.path[len(app.multi ? app.root : d.repo) + 1:] : d.path
-	text(FONT_SMALL, fmt.tprintf("%s   %s   %d change%s", rel, d.label, changes, changes == 1 ? "" : "s"), r.x + 16, r.y, 28, C_DIM, r.x + r.w - 110)
+	text(FONT_SMALL, fmt.tprintf("%s   %s   %d change%s", rel, d.label, changes, changes == 1 ? "" : "s"), r.x + 16, r.y, 28, theme.dim, r.x + r.w - 110)
 	jump := 0
 	if icon_button("chevron.up", {r.x + r.w - 92, r.y + 3, 24, 22}, 11) do jump = -1
 	if icon_button("chevron.down", {r.x + r.w - 66, r.y + 3, 24, 22}, 11) do jump = 1
 	open := icon_button("doc.text", {r.x + r.w - 36, r.y + 3, 24, 22}, 11)
-	fill({r.x, r.y + 27, r.w, 1}, C_BORDER)
+	fill({r.x, r.y + 27, r.w, 1}, theme.border)
 	_ = head
 	r.y += 28
 	r.h -= 28
 	if !d.loaded do return
 	if d.binary {
 		s := "Binary file"
-		text(FONT_UI, s, r.x + (r.w - text_width(FONT_UI, s))*0.5, r.y, r.h, C_DIM)
+		text(FONT_UI, s, r.x + (r.w - text_width(FONT_UI, s))*0.5, r.y, r.h, theme.dim)
 		return
 	}
 	lh := gfx.line_h
@@ -826,8 +860,6 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 		}
 		for n in d.side[side].nest[:upto] do depth[side] += int(n)
 	}
-	BG := [2]Color{{0x3a, 0x1c, 0x1c, 255}, {0x17, 0x30, 0x20, 255}}
-	STRONG := [2]Color{{0x70, 0x2a, 0x2a, 255}, {0x25, 0x5c, 0x38, 255}}
 	for i in first ..= last {
 		row := d.rows[i]
 		y := math.round((r.y + f32(i)*lh - d.scroll.y)*gfx.scale)/gfx.scale
@@ -842,17 +874,17 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 			x := r.x + f32(side)*half
 			w := side == 0 ? half : r.w - half
 			if n < 0 {
-				fill({x, y, w, lh}, C_LINE)
+				fill({x, y, w, lh}, theme.line)
 				continue
 			}
-			if d.changed[i] do fill({x, y, w, lh}, BG[side])
-			line_number(n + 1, x + gutter - 14, y, d.changed[i] ? C_DIM : C_FAINT)
+			if d.changed[i] do fill({x, y, w, lh}, theme.diff[side])
+			line_number(n + 1, x + gutter - 14, y, d.changed[i] ? theme.dim : theme.faint)
 			saved := push_clip({x + gutter, r.y, w - gutter, r.h})
 			tx := x + gutter - d.scroll.x
 			s := lines[side]
 			if paired && diff_hi[side] > diff_lo[side] {
 				c0, c1 := col_of(s, diff_lo[side]), col_of(s, diff_hi[side])
-				fill({tx + f32(c0)*gfx.cell, y, f32(c1 - c0)*gfx.cell, lh}, STRONG[side], 2)
+				fill({tx + f32(c0)*gfx.cell, y, f32(c1 - c0)*gfx.cell, lh}, theme.diff_strong[side], 2)
 			}
 			code_line(d.lang, s, d.side[side].states[n], tx, y, depth[side])
 			depth[side] += int(d.side[side].nest[n])
@@ -863,8 +895,8 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 			return
 		}
 	}
-	if on_split do fill({r.x + half - 1, r.y, 3, r.h}, C_ACCENT)
-	else do fill({r.x + half, r.y, 1, r.h}, C_BORDER)
+	if on_split do fill({r.x + half - 1, r.y, 3, r.h}, theme.accent)
+	else do fill({r.x + half, r.y, 1, r.h}, theme.border)
 	scrollbar(r, &d.scroll.y, content)
 	if open do open_file(strings.clone(d.path, context.temp_allocator))
 }
@@ -877,15 +909,15 @@ side_ui :: proc(r: Rect) {
 	for name, v in icons {
 		b := Rect{x, r.y, 38, TAB_H}
 		on := app.view == v
-		icon(name, b, on || hot(b) ? C_BRIGHT : C_DIM, 14)
-		if on do fill({b.x + 6, b.y + b.h - 2, b.w - 12, 2}, C_ACCENT)
+		icon(name, b, on || hot(b) ? theme.bright : theme.dim, 14)
+		if on do fill({b.x + 6, b.y + b.h - 2, b.w - 12, 2}, theme.accent)
 		changes := 0
 		if v == .Git do for repo in app.repos do changes += change_count(repo)
 		if changes > 0 {
 			s := fmt.tprint(min(changes, 999))
 			w := max(text_width(FONT_TAG, s) + 7, 14)
-			fill({b.x + 22, b.y + 17, w, 13}, C_BUTTON_HOT, 6)
-			text(FONT_TAG, s, b.x + 22 + (w - text_width(FONT_TAG, s))*0.5, b.y + 17, 13, C_BRIGHT)
+			fill({b.x + 22, b.y + 17, w, 13}, theme.button_hot, 6)
+			text(FONT_TAG, s, b.x + 22 + (w - text_width(FONT_TAG, s))*0.5, b.y + 17, 13, theme.bright)
 			x += max(w - 14, 0)
 		}
 		if clicked(b) {
@@ -894,7 +926,7 @@ side_ui :: proc(r: Rect) {
 		}
 		x += 40
 	}
-	fill({r.x, r.y + TAB_H - 1, r.w, 1}, C_BORDER)
+	fill({r.x, r.y + TAB_H - 1, r.w, 1}, theme.border)
 	body := Rect{r.x, r.y + TAB_H, r.w, r.h - TAB_H}
 	old := push_clip(body); defer gfx.clip = old
 	switch app.view {
@@ -905,7 +937,7 @@ side_ui :: proc(r: Rect) {
 }
 
 section :: proc(title: string, r: Rect) {
-	text(FONT_TAG, title, r.x + 12, r.y, r.h, C_TEXT, r.x + r.w)
+	text(FONT_TAG, title, r.x + 12, r.y, r.h, theme.text, r.x + r.w)
 }
 
 tree_ui :: proc(r: Rect) {
@@ -945,27 +977,27 @@ tree_ui :: proc(r: Rect) {
 	for i in first ..< min(first + int(list.h/ROW_H) + 2, len(app.tree)) {
 		row := app.tree[i]
 		rr := Rect{list.x, list.y + f32(i)*ROW_H - app.tree_scroll, list.w, ROW_H}
-		if row.path == open_path do fill(rr, C_SELECTED)
-		else if hot(rr) do fill(rr, C_HOVER)
+		if row.path == open_path do fill(rr, theme.selected)
+		else if hot(rr) do fill(rr, theme.hover)
 		x := rr.x + 10 + f32(row.depth)*12
-		for d in 0 ..< row.depth do fill({rr.x + 17 + f32(d)*12, rr.y, 1, rr.h}, C_BORDER)
+		for d in 0 ..< row.depth do fill({rr.x + 17 + f32(d)*12, rr.y, 1, rr.h}, theme.border)
 		mark := mark_of(row.path)
-		if row.dir do icon(row.open ? "chevron.down" : "chevron.right", {x, rr.y, 14, rr.h}, C_DIM, 9)
+		if row.dir do icon(row.open ? "chevron.down" : "chevron.right", {x, rr.y, 14, rr.h}, theme.dim, 9)
 		else do file_icon(row.name, {x - 1, rr.y, 18, rr.h})
 		right := rr.x + rr.w - 14
 		if mark != 0 && mark != '!' {
-			color := mark_color(mark, C_DIM)
+			color := mark_color(mark, theme.dim)
 			if row.dir do fill({right - 7, rr.y + 8, 6, 6}, color, 3)
 			else do text(FONT_TAG, letter(mark), right - 8, rr.y, rr.h, color)
 			right -= 16
 		}
-		color := mark_color(mark, C_TEXT)
+		color := mark_color(mark, theme.text)
 		if app.multi && row.dir do if repo := repo_find(row.path); repo != nil {
-			if repo == app.git do color = C_BRIGHT
+			if repo == app.git do color = theme.bright
 			if n := change_count(repo); n > 0 {
 				count := fmt.tprint(n)
 				right -= text_width(FONT_SMALL, count)
-				text(FONT_SMALL, count, right, rr.y, rr.h, mark_color('M', C_DIM))
+				text(FONT_SMALL, count, right, rr.y, rr.h, mark_color('M', theme.dim))
 				right -= 8
 			}
 		}
@@ -998,8 +1030,8 @@ search_ui :: proc(r: Rect) {
 	if app.multi {
 		hint = app.search_all ? "Search in all repositories" : fmt.tprintf("Search in %s", app.git.name)
 		all := Rect{r.x + r.w - 84, r.y + 3, 74, 20}
-		if app.search_all || hot(all) do fill(all, app.search_all ? C_BUTTON : C_SELECTED, 4)
-		text(FONT_SMALL, "All repos", all.x + (all.w - text_width(FONT_SMALL, "All repos"))*0.5, all.y, all.h, app.search_all || hot(all) ? C_BRIGHT : C_DIM)
+		if app.search_all || hot(all) do fill(all, app.search_all ? theme.button : theme.selected, 4)
+		text(FONT_SMALL, "All repos", all.x + (all.w - text_width(FONT_SMALL, "All repos"))*0.5, all.y, all.h, app.search_all || hot(all) ? theme.bright : theme.dim)
 		if clicked(all) {
 			app.search_all = !app.search_all
 			start_search()
@@ -1018,7 +1050,7 @@ search_ui :: proc(r: Rect) {
 		if app.multi do info = fmt.tprintf("%s in %s", info, len(app.results.names) > 0 ? "all repos" : base_name(app.results.repo))
 	}
 	if app.searching && app.results == nil do info = "Searching…"
-	text(FONT_SMALL, info, r.x + 12, r.y + 94, 22, C_DIM, r.x + r.w - 100)
+	text(FONT_SMALL, info, r.x + 12, r.y + 94, 22, theme.dim, r.x + r.w - 100)
 	if app.results == nil do return
 	ready := can_replace()
 	if app.results.hit_count > 0 && button("Replace All", {r.x + r.w - 94, r.y + 94, 84, 22}, ready) do app.ask = .Replace_All
@@ -1035,18 +1067,18 @@ search_ui :: proc(r: Rect) {
 		y += ROW_H
 		if rr.y > list.y + list.h do break
 		if rr.y + ROW_H > list.y {
-			if hot(rr) do fill(rr, C_HOVER)
-			icon(f.closed ? "chevron.right" : "chevron.down", {rr.x + 6, rr.y, 14, rr.h}, C_DIM, 9)
+			if hot(rr) do fill(rr, theme.hover)
+			icon(f.closed ? "chevron.right" : "chevron.down", {rr.x + 6, rr.y, 14, rr.h}, theme.dim, 9)
 			file_icon(base_name(f.path), {rr.x + 22, rr.y, 18, rr.h})
-			end := text(FONT_UI, base_name(f.path), rr.x + 44, rr.y, rr.h, C_TEXT, rr.x + rr.w - 50)
+			end := text(FONT_UI, base_name(f.path), rr.x + 44, rr.y, rr.h, theme.text, rr.x + rr.w - 50)
 			count := fmt.tprint(len(f.hits))
-			text(FONT_SMALL, dir_name(f.path), end + 8, rr.y, rr.h, C_DIM, rr.x + rr.w - 44)
+			text(FONT_SMALL, dir_name(f.path), end + 8, rr.y, rr.h, theme.dim, rr.x + rr.w - 44)
 			if ready && hot(rr) {
 				if icon_button(REPLACE_ICON, {rr.x + rr.w - 32, rr.y + 1, 22, 20}, 11) {
 					replace_in_files(&f)
 					input.pressed = false
 				}
-			} else do text(FONT_SMALL, count, rr.x + rr.w - 16 - text_width(FONT_SMALL, count), rr.y, rr.h, C_DIM)
+			} else do text(FONT_SMALL, count, rr.x + rr.w - 16 - text_width(FONT_SMALL, count), rr.y, rr.h, theme.dim)
 			if clicked(rr) do f.closed = !f.closed
 		}
 		if f.closed do continue
@@ -1059,7 +1091,7 @@ search_ui :: proc(r: Rect) {
 			y += ROW_H
 			if rr.y + ROW_H < list.y do continue
 			if rr.y > list.y + list.h do break
-			if hot(rr) do fill(rr, C_HOVER)
+			if hot(rr) do fill(rr, theme.hover)
 			x := rr.x + 40
 			right := rr.x + rr.w - 14
 			if ready && hot(rr) {
@@ -1070,8 +1102,8 @@ search_ui :: proc(r: Rect) {
 				}
 			}
 			x0 := x + text_width(FONT_UI, h.text[:h.at])
-			fill({x0, rr.y + 3, text_width(FONT_UI, h.text[h.at:h.at + h.len]), rr.h - 6}, C_MATCH, 2)
-			text(FONT_UI, h.text, x, rr.y, rr.h, C_TEXT, right)
+			fill({x0, rr.y + 3, text_width(FONT_UI, h.text[h.at:h.at + h.len]), rr.h - 6}, theme.match, 2)
+			text(FONT_UI, h.text, x, rr.y, rr.h, theme.text, right)
 			if clicked(rr) {
 				path := strings.concatenate({app.results.repo, "/", f.path}, context.temp_allocator)
 				if b := open_file(path, preview = input.clicks < 2); b != nil do go_to(b, h.line, h.col, h.len)
@@ -1088,13 +1120,13 @@ search_ui :: proc(r: Rect) {
 
 git_ui :: proc(r: Rect) {
 	if app.git.path == "" {
-		text(FONT_UI, "This folder is not a git repository.", r.x + 14, r.y + 8, 24, C_DIM, r.x + r.w - 10)
+		text(FONT_UI, "This folder is not a git repository.", r.x + 14, r.y + 8, 24, theme.dim, r.x + r.w - 10)
 		return
 	}
 	if app.multi {
 		head := Rect{r.x, r.y, r.w - 34, 26}
-		end := text(FONT_UI, app.git.name, r.x + 12, r.y, 26, C_BRIGHT, head.x + head.w - 24)
-		icon("chevron.down", {end + 6, r.y, 12, 26}, hot(head) ? C_BRIGHT : C_DIM, 9)
+		end := text(FONT_UI, app.git.name, r.x + 12, r.y, 26, theme.bright, head.x + head.w - 24)
+		icon("chevron.down", {end + 6, r.y, 12, 26}, hot(head) ? theme.bright : theme.dim, 9)
 		if clicked(head) do open_palette(.Repos)
 	} else do section("SOURCE CONTROL", {r.x, r.y, r.w, 26})
 	if icon_button("arrow.clockwise", {r.x + r.w - 30, r.y + 2, 24, 22}, 11) {
@@ -1169,14 +1201,14 @@ git_ui :: proc(r: Rect) {
 				hr := Rect{list.x, ry, list.w, ROW_H}
 				ry += ROW_H
 				current := repo == app.git
-				fill(hr, current || hot(hr) ? C_SELECTED : C_HOVER)
+				fill(hr, current || hot(hr) ? theme.selected : theme.hover)
 				fold := Rect{hr.x + 4, hr.y, 18, hr.h}
-				icon(repo.folded ? "chevron.right" : "chevron.down", fold, C_DIM, 9)
+				icon(repo.folded ? "chevron.right" : "chevron.down", fold, theme.dim, 9)
 				count := fmt.tprint(len(repo.status.changes))
 				cx := hr.x + hr.w - 18 - text_width(FONT_SMALL, count)
-				text(FONT_SMALL, count, cx, hr.y, hr.h, mark_color('M', C_DIM))
-				end := text(FONT_UI, repo.name, hr.x + 24, hr.y, hr.h, current ? C_BRIGHT : C_TEXT, cx - 8)
-				if end + 24 < cx do text(FONT_SMALL, repo.status.branch, end + 8, hr.y, hr.h, C_DIM, cx - 8)
+				text(FONT_SMALL, count, cx, hr.y, hr.h, mark_color('M', theme.dim))
+				end := text(FONT_UI, repo.name, hr.x + 24, hr.y, hr.h, current ? theme.bright : theme.text, cx - 8)
+				if end + 24 < cx do text(FONT_SMALL, repo.status.branch, end + 8, hr.y, hr.h, theme.dim, cx - 8)
 				if clicked(hr) {
 					if current || hot(fold) do repo.folded = !repo.folded
 					else do set_repo(repo)
@@ -1188,11 +1220,11 @@ git_ui :: proc(r: Rect) {
 				if count == 0 do continue
 				hr := Rect{list.x, ry, list.w, ROW_H}
 				ry += ROW_H
-				text(FONT_UI, group == 0 ? "Staged Changes" : "Changes", hr.x + 12, hr.y, hr.h, C_TEXT)
+				text(FONT_UI, group == 0 ? "Staged Changes" : "Changes", hr.x + 12, hr.y, hr.h, theme.text)
 				n := fmt.tprint(count)
 				nw := text_width(FONT_SMALL, n)
-				fill({hr.x + hr.w - 23 - nw, hr.y + 3, nw + 10, 16}, C_SELECTED, 8)
-				text(FONT_SMALL, n, hr.x + hr.w - 18 - nw, hr.y, hr.h, C_TEXT)
+				fill({hr.x + hr.w - 23 - nw, hr.y + 3, nw + 10, 16}, theme.selected, 8)
+				text(FONT_SMALL, n, hr.x + hr.w - 18 - nw, hr.y, hr.h, theme.text)
 				if hot(hr) {
 					bx := hr.x + hr.w - 54 - nw
 					if group == 0 {
@@ -1215,14 +1247,14 @@ git_ui :: proc(r: Rect) {
 					ry += ROW_H
 					if rr.y + ROW_H < list.y || rr.y > list.y + list.h do continue
 					h := hot(rr)
-					if h do fill(rr, C_HOVER)
+					if h do fill(rr, theme.hover)
 					mark := group == 0 ? c.x : status_letter(c)
-					color := mark_color(mark, C_TEXT)
+					color := mark_color(mark, theme.text)
 					path := strings.trim_suffix(c.path, "/") // a repository in this one that is not ignored
 					file_icon(base_name(path), {rr.x + 12, rr.y, 18, rr.h})
 					right := rr.x + rr.w - (h ? 76 : 30)
 					end := text(FONT_UI, base_name(path), rr.x + 34, rr.y, rr.h, color, right)
-					if end + 16 < right do text(FONT_SMALL, dir_name(path), end + 8, rr.y, rr.h, C_DIM, right)
+					if end + 16 < right do text(FONT_SMALL, dir_name(path), end + 8, rr.y, rr.h, theme.dim, right)
 					text(FONT_TAG, letter(mark), rr.x + rr.w - 21, rr.y, rr.h, color)
 					if h {
 						bx := rr.x + rr.w - 48
@@ -1259,10 +1291,10 @@ git_ui :: proc(r: Rect) {
 		gfx.clip = old
 	}
 	y += list.h + 6
-	fill({r.x, y, r.w, 1}, C_BORDER)
+	fill({r.x, y, r.w, 1}, theme.border)
 	section("GRAPH", {r.x, y + 1, r.w, 26})
 	graph_ui({r.x, y + 27, r.w, r.y + r.h - y - 27})
-	if on_split do fill({r.x, y - 1, r.w, 3}, C_ACCENT)
+	if on_split do fill({r.x, y - 1, r.w, 3}, theme.accent)
 }
 
 graph_ui :: proc(r: Rect) {
@@ -1285,13 +1317,13 @@ graph_ui :: proc(r: Rect) {
 		y += f32(1 + files)*ROW_H
 		if y < r.y do continue
 		if rr.y > r.y + r.h do break
-		if hot(rr) do fill(rr, C_HOVER)
+		if hot(rr) do fill(rr, theme.hover)
 		mid := rr.y + ROW_H*0.5
 		lane := int(c.lane)
 		width := lane
 		for i in 0 ..< MAX_LANES {
 			bit := u32(1) << uint(i)
-			color := LANES[i%len(LANES)]
+			color := theme.hue[Hue(i%6)]
 			x := lane_x(r, i)
 			if c.up & bit != 0 do fill({x - 1, rr.y, 2, ROW_H*0.5 + 1}, color)
 			if c.down & bit != 0 do fill({x - 1, mid - 1, 2, ROW_H*0.5 + 1}, color)
@@ -1302,11 +1334,11 @@ graph_ui :: proc(r: Rect) {
 			if (c.up | c.down) & bit != 0 do width = max(width, i)
 		}
 		cx := lane_x(r, lane)
-		color := LANES[lane%len(LANES)]
+		color := theme.hue[Hue(lane%6)]
 		is_head := strings.has_prefix(c.refs, "HEAD")
 		size: f32 = is_head ? 12 : 9
 		fill({cx - size*0.5, mid - size*0.5, size, size}, color, size*0.5)
-		if is_head do fill({cx - 3, mid - 3, 6, 6}, C_PANEL, 3)
+		if is_head do fill({cx - 3, mid - 3, 6, 6}, theme.panel, 3)
 
 		x := lane_x(r, width) + 14
 		right := r.x + r.w - 12
@@ -1320,14 +1352,14 @@ graph_ui :: proc(r: Rect) {
 			pills += min(text_width(FONT_SMALL, name), 130) + 16
 		}
 		pills = min(pills, (right - x)*0.6)
-		text(FONT_UI, c.subject, x, rr.y, rr.h, is_head ? C_BRIGHT : C_TEXT, right - pills - 4)
+		text(FONT_UI, c.subject, x, rr.y, rr.h, is_head ? theme.bright : theme.text, right - pills - 4)
 		px := right - pills
 		for name in names {
 			w := min(text_width(FONT_SMALL, name), 130) + 12
 			if px + 24 > right do break
 			w = min(w, right - px)
-			fill({px, rr.y + 3, w, ROW_H - 6}, strings.contains(name, "/") ? C_PURPLE : C_BLUE, 8)
-			text(FONT_SMALL, name, px + 6, rr.y, rr.h, C_EDITOR, px + w - 4)
+			fill({px, rr.y + 3, w, ROW_H - 6}, strings.contains(name, "/") ? theme.hue[.Purple] : theme.hue[.Blue], 8)
+			text(FONT_SMALL, name, px + 6, rr.y, rr.h, theme.editor, px + w - 4)
 			px += w + 4
 		}
 		if hot(rr) && app.drag == nil {
@@ -1346,12 +1378,12 @@ graph_ui :: proc(r: Rect) {
 		for i in 0 ..< files {
 			f := c.files.changes[i]
 			fr := Rect{r.x, rr.y + f32(i + 1)*ROW_H, r.w, ROW_H}
-			if hot(fr) do fill(fr, C_HOVER)
-			for l in 0 ..< MAX_LANES do if c.down & (1 << uint(l)) != 0 do fill({lane_x(r, l) - 1, fr.y, 2, ROW_H}, LANES[l%len(LANES)])
-			m := mark_color(f.x == 'A' ? 'U' : f.x, C_TEXT)
+			if hot(fr) do fill(fr, theme.hover)
+			for l in 0 ..< MAX_LANES do if c.down & (1 << uint(l)) != 0 do fill({lane_x(r, l) - 1, fr.y, 2, ROW_H}, theme.hue[Hue(l%6)])
+			m := mark_color(f.x == 'A' ? 'U' : f.x, theme.text)
 			file_icon(base_name(f.path), {x, fr.y, 18, fr.h})
-			end := text(FONT_UI, base_name(f.path), x + 22, fr.y, fr.h, C_TEXT, right - 16)
-			if end + 16 < right - 16 do text(FONT_SMALL, dir_name(f.path), end + 8, fr.y, fr.h, C_DIM, right - 16)
+			end := text(FONT_UI, base_name(f.path), x + 22, fr.y, fr.h, theme.text, right - 16)
+			if end + 16 < right - 16 do text(FONT_SMALL, dir_name(f.path), end + 8, fr.y, fr.h, theme.dim, right - 16)
 			text(FONT_TAG, letter(f.x), right - 8, fr.y, fr.h, m)
 			if clicked(fr) do open_commit_file(&c, f)
 		}
@@ -1366,9 +1398,9 @@ tip_ui :: proc(row: Rect) {
 	defer gfx.clip = saved
 	w := text_width(FONT_SMALL, win.tip) + 20
 	r := Rect{row.x - w - 6, row.y - 1, w, ROW_H + 2}
-	fill({r.x - 1, r.y - 1, r.w + 2, r.h + 2}, C_BORDER, 6)
-	fill(r, C_SELECTED, 5)
-	text(FONT_SMALL, win.tip, r.x + 10, r.y, r.h, C_BRIGHT)
+	fill({r.x - 1, r.y - 1, r.w + 2, r.h + 2}, theme.border, 6)
+	fill(r, theme.selected, 5)
+	text(FONT_SMALL, win.tip, r.x + 10, r.y, r.h, theme.bright)
 }
 
 // --- palette
@@ -1380,8 +1412,8 @@ palette_ui :: proc() {
 	SHOWN :: 14
 	rows := list_mode ? min(len(app.pal_items), SHOWN) : 0
 	p := Rect{(gfx.size.x - w)*0.5, 6, w, 44 + (rows > 0 ? f32(rows)*24 + 6 : 0)}
-	fill({p.x - 1, p.y - 1, p.w + 2, p.h + 2}, C_FAINT, 9)
-	fill(p, C_PANEL, 8)
+	fill({p.x - 1, p.y - 1, p.w + 2, p.h + 2}, theme.faint, 9)
+	fill(p, theme.panel, 8)
 	hint := ""
 	switch app.pal_mode {
 	case .None:
@@ -1403,16 +1435,16 @@ palette_ui :: proc() {
 		for item, i in app.pal_items {
 			rr := Rect{list.x + 6, list.y + f32(i)*24 - app.pal_scroll, list.w - 12, 24}
 			if rr.y + 24 < list.y || rr.y > list.y + list.h do continue
-			if i == app.pal_sel do fill(rr, C_BUTTON, 4)
-			else if hot(rr) do fill(rr, C_SELECTED, 4)
+			if i == app.pal_sel do fill(rr, theme.button, 4)
+			else if hot(rr) do fill(rr, theme.selected, 4)
 			if app.pal_mode == .Files {
 				file_icon(base_name(item.label), {rr.x + 6, rr.y, 18, rr.h})
-				end := text(FONT_UI, base_name(item.label), rr.x + 30, rr.y, rr.h, C_BRIGHT, rr.x + rr.w - 10)
-				text(FONT_SMALL, dir_name(item.label), end + 10, rr.y, rr.h, C_DIM, rr.x + rr.w - 10)
+				end := text(FONT_UI, base_name(item.label), rr.x + 30, rr.y, rr.h, theme.bright, rr.x + rr.w - 10)
+				text(FONT_SMALL, dir_name(item.label), end + 10, rr.y, rr.h, theme.dim, rr.x + rr.w - 10)
 			} else if app.pal_mode == .Repos {
-				end := text(FONT_UI, item.label, rr.x + 12, rr.y, rr.h, C_BRIGHT, rr.x + rr.w - 10)
-				if s := item.repo.status; s != nil do text(FONT_SMALL, len(s.changes) == 0 ? s.branch : fmt.tprintf("%s, %d changed", s.branch, len(s.changes)), end + 10, rr.y, rr.h, C_DIM, rr.x + rr.w - 10)
-			} else do text(FONT_UI, item.label, rr.x + 12, rr.y, rr.h, C_BRIGHT, rr.x + rr.w - 10)
+				end := text(FONT_UI, item.label, rr.x + 12, rr.y, rr.h, theme.bright, rr.x + rr.w - 10)
+				if s := item.repo.status; s != nil do text(FONT_SMALL, len(s.changes) == 0 ? s.branch : fmt.tprintf("%s, %d changed", s.branch, len(s.changes)), end + 10, rr.y, rr.h, theme.dim, rr.x + rr.w - 10)
+			} else do text(FONT_UI, item.label, rr.x + 12, rr.y, rr.h, theme.bright, rr.x + rr.w - 10)
 			if clicked(rr) do pick = i
 		}
 		scrollbar(list, &app.pal_scroll, content)

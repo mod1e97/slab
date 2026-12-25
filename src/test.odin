@@ -263,7 +263,7 @@ test_run :: proc(script: string) {
 		case "expect-diff": // l:r pairs, * marks a change
 			d := app.tabs[app.active].diff
 			sb := strings.builder_make()
-			for r, i in d.rows do fmt.sbprintf(&sb, "%s%d:%d%s", i > 0 ? " " : "", r.l, r.r, d.changed[i] ? "*" : "")
+			for r, i in d.rows do fmt.sbprintf(&sb, "%s%d:%d%s", i > 0 ? " " : "", r.l, r.r, r.changed ? "*" : "")
 			check(n, "diff", strings.to_string(sb), rest, &failed)
 		case "bench": // average time to build and render a frame
 			settle()

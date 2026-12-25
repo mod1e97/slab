@@ -858,6 +858,7 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 	b.scroll.y += pad
 	if b.scroll.y > pad || f32(len(b.lines))*lh + pad > r.h do scrollbar(r, &b.scroll.y, content + pad)
 	b.scroll.y -= pad
+	if content_w > wide.w do fill({r.x, r.y + r.h - 10, r.w, 10}, theme.editor) // no line is behind it
 	scrollbar(wide, &b.scroll.x, content_w, true)
 	if app.find_open do find_ui(r, draw = true)
 }
@@ -1037,12 +1038,12 @@ find_ui :: proc(r: Rect, draw := false) -> f32 { // the height it covers
 	return p.h + 6
 }
 
-// --- side-by-side diff
+// --- diff: both sides next to each other, or stacked where they don't fit
 
 diff_ui :: proc(d: ^Diff, r: Rect) {
 	r := r
 	changes := 0
-	for c, i in d.changed do if c && (i == 0 || !d.changed[i - 1]) do changes += 1
+	for row, i in d.rows do if row.changed && (i == 0 || !d.rows[i - 1].changed) do changes += 1
 	rel := under(d.path, app.multi ? app.root : d.repo) ? d.path[len(app.multi ? app.root : d.repo) + 1:] : d.path
 	add_item(r, fmt.tprintf("%s, %s, %d change%s", rel, d.label, changes, changes == 1 ? "" : "s"), .Text).buf = access.on && d.loaded && !d.binary ? diff_spoken(d) : nil
 	x := text(FONT_UI, base_name(rel), r.x + 16, r.y, 30, theme.bright, r.x + r.w - 116, middle = true)
@@ -1070,22 +1071,39 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 		return
 	}
 	lh := gfx.line_h
-	fits := int(r.h/lh) // rows
+	gutter := gutter_width(max(len(d.side[0].lines), len(d.side[1].lines)))
+	// Halves are for when the changed lines fit in them, or get 80 columns. A new or a deleted file has only one side.
+	stacked := len(d.side[0].text) == 0 || len(d.side[1].text) == 0 || gutter + f32(min(d.longest, 80) + 1)*gfx.cell > r.w*0.5
+	if stacked != d.stacked && len(d.rows) > 0 { // the same lines stay in view
+		list := d.lists[stacked ? 1 : 0][:]
+		same :: proc(list: []Diff_Row, row: Diff_Row) -> int {
+			for r, i in list do if row.r >= 0 ? r.r == row.r : r.l == row.l do return i
+			return 0
+		}
+		top := clamp(int(d.scroll.y/lh), 0, len(d.rows) - 1)
+		d.scroll.y += f32(same(list, d.rows[top]) - top)*lh
+		if d.at >= 0 && d.at < len(d.rows) do d.at = same(list, d.rows[d.at])
+		d.rows, d.stacked = list, stacked
+	}
+	fits := int((r.h - 10)/lh) // rows, above the scrollbar
 	limit := f32(max(len(d.rows) <= fits ? 0 : len(d.rows) - fits/2, 0))*lh // the last row can go up to the middle
 	content := limit + r.h
+	bar: f32 = limit > 0 ? 10 : 0 // the text is not below the scrollbar
 	opened := !d.jumped && len(d.rows) > 0
 	if opened {
 		d.jumped = true
 		d.at, jump = -1, 1
 	} else if top := int(d.scroll.y/lh); d.at < top || d.at > top + fits do d.at = jump > 0 ? top - 1 : top // it was scrolled away
+	moved := false
 	if jump != 0 do for i := d.at + jump; i >= 0 && i < len(d.rows); i += jump {
-		if !d.changed[i] || i > 0 && d.changed[i - 1] do continue
+		if !d.rows[i].changed || i > 0 && d.rows[i - 1].changed do continue
 		d.at = i
 		d.scroll.y = opened && i < fits - 3 ? 0 : f32(i - 3)*lh
 		d.picked = d.rows[i].r >= 0 ? 1 : 0
 		d.cursor = d.side[d.picked].lines[d.picked == 1 ? d.rows[i].r : d.rows[i].l]
 		d.anchor = d.cursor
 		diff_tell(d)
+		moved = true
 		break
 	}
 	old := push_clip(r); defer gfx.clip = old
@@ -1097,12 +1115,9 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 	half_of :: proc(w: f32) -> f32 {
 		return math.floor(clamp(w*(app.diff_split > 0 ? app.diff_split : 0.5), min(150, w*0.5), max(w - 150, w*0.5)))
 	}
-	// a new or deleted file has one side, which gets all the room
-	half := len(d.side[0].text) == 0 && len(d.side[1].text) > 0 ? 0 : len(d.side[1].text) == 0 && len(d.side[0].text) > 0 ? r.w : -1
-	on_split := half < 0 && drag_split(r, half_of(r.w), &app.diff_split, false)
-	both := half < 0
-	if both do half = half_of(r.w)
-	gutter := gutter_width(max(len(d.side[0].lines), len(d.side[1].lines)))
+	on_split := !stacked && drag_split(r, half_of(r.w), &app.diff_split, false)
+	half := stacked ? 0 : half_of(r.w)
+	room := [2]f32{(stacked ? r.w - bar : half) - gutter, r.w - half - bar - gutter} // of the text
 	first := clamp(int(d.scroll.y/lh), 0, max(len(d.rows) - 1, 0))
 	last := min(first + int(r.h/lh) + 1, len(d.rows) - 1)
 	longest := 0
@@ -1110,15 +1125,27 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 		s := side_line(&d.side[side], n)
 		longest = max(longest, len(s) < LEX_LIMIT ? col_of(s, len(s)) : len(s))
 	}
-	wide := r.w + max(f32(longest + 4)*gfx.cell - (both ? min(half, r.w - half - 10) : r.w - 10) + gutter, 0)
+	wide := r.w + max(f32(longest + 4)*gfx.cell - min(room[0], room[1]), 0)
+	if moved { // to what is different, which can be far into a long line
+		d.scroll.x = 0
+		row := d.rows[d.at]
+		l, r := row.l >= 0 ? row.l : row.pair, row.r >= 0 ? row.r : row.pair
+		if l >= 0 && r >= 0 {
+			s := [2]string{side_line(&d.side[0], l), side_line(&d.side[1], r)}
+			lo, hi: [2]int
+			lo[0], hi[0], lo[1], hi[1] = line_change(s[0], s[1])
+			c0, c1 := f32(col_of(s[d.picked], lo[d.picked]) - 4)*gfx.cell, f32(col_of(s[d.picked], hi[d.picked]) + 2)*gfx.cell
+			d.scroll.x = max(min(c0, c1 - room[d.picked]), 0)
+		}
+	}
 	if d.follow {
 		s := &d.side[d.picked]
 		line := line_index(s.lines[:], d.cursor)
 		x := f32(col_of(side_line(s, line), d.cursor - s.lines[line]))*gfx.cell
-		d.scroll.x = clamp(d.scroll.x, x + gfx.cell*4 - (d.picked == 0 ? half : r.w - half - 10) + gutter, max(x - gfx.cell*4, 0))
+		d.scroll.x = clamp(d.scroll.x, x + gfx.cell*4 - room[d.picked], max(x - gfx.cell*4, 0))
 		d.follow = false
 	}
-	scroll_in({r.x, r.y, r.w - 10, r.h}, &d.scroll.x, wide - 10, true)
+	scroll_in({r.x, r.y, r.w - bar, r.h}, &d.scroll.x, wide - bar, true)
 
 	depth: [2]int
 	if first < len(d.rows) do for side in 0 ..< 2 {
@@ -1132,29 +1159,32 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 		}
 		for n in d.side[side].nest[:upto] do depth[side] += int(n)
 	}
-	if len(d.rows) > 0 do diff_mouse(d, {r.x, r.y, r.w - 10, r.h}, half, gutter)
+	if len(d.rows) > 0 do diff_mouse(d, {r.x, r.y, r.w - bar, r.h}, half, gutter)
 	for i in first ..= last {
 		row := d.rows[i]
 		y := math.round((r.y + f32(i)*lh - d.scroll.y)*gfx.scale)/gfx.scale
 		lines: [2]string
-		if row.l >= 0 do lines[0] = side_line(&d.side[0], row.l)
-		if row.r >= 0 do lines[1] = side_line(&d.side[1], row.r)
+		pair := [2]int{row.l >= 0 ? row.l : row.pair, row.r >= 0 ? row.r : row.pair}
+		for n, side in pair do if n >= 0 do lines[side] = side_line(&d.side[side], n)
 		diff_lo, diff_hi: [2]int
-		paired := d.changed[i] && row.l >= 0 && row.r >= 0
+		paired := row.changed && pair[0] >= 0 && pair[1] >= 0
 		if paired do diff_lo[0], diff_hi[0], diff_lo[1], diff_hi[1] = line_change(lines[0], lines[1])
 		for side in 0 ..< 2 {
 			n := side == 0 ? row.l : row.r
 			x := r.x + f32(side)*half
-			w := side == 0 ? half : r.w - half
-			code_w := side == 0 && both ? w : w - 10 // not below the scrollbar
+			w := side == 0 && !stacked ? half : r.w - half
+			if stacked && (n < 0 || !row.changed && side != d.picked) { // a line that is the same is there once
+				if n >= 0 do depth[side] += int(d.side[side].nest[n])
+				continue
+			}
 			if n < 0 {
 				fill({x, y, w, lh}, theme.line)
 				continue
 			}
-			if d.changed[i] do fill({x, y, w, lh}, theme.diff[side])
-			line_number(n + 1, x + gutter - 26, y, d.changed[i] ? theme.dim : theme.faint)
-			if d.changed[i] do code_text(side == 0 ? "−" : "+", x + gutter - 18, 0, y, side == 0 ? theme.deleted : theme.added)
-			saved := push_clip({x + gutter, r.y, code_w - gutter, r.h})
+			if row.changed do fill({x, y, w, lh}, theme.diff[side])
+			line_number(n + 1, x + gutter - 26, y, row.changed ? theme.dim : theme.faint)
+			if row.changed do code_text(side == 0 ? "−" : "+", x + gutter - 18, 0, y, side == 0 ? theme.deleted : theme.added)
+			saved := push_clip({x + gutter, r.y, room[side], r.h})
 			tx := x + gutter - d.scroll.x
 			s := lines[side]
 			if paired && diff_hi[side] > diff_lo[side] {
@@ -1177,9 +1207,10 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 		}
 	}
 	if on_split do fill({r.x + half - 1, r.y, 3, r.h}, theme.accent)
-	else if both do fill({r.x + half, r.y, 1, r.h}, theme.border)
+	else if !stacked do fill({r.x + half, r.y, 1, r.h}, theme.border)
+	if wide > r.w do fill({r.x, r.y + r.h - 10, r.w, 10}, theme.editor)
 	scrollbar(r, &d.scroll.y, content)
-	scrollbar({r.x, r.y, r.w - 10, r.h}, &d.scroll.x, wide - 10, true)
+	scrollbar({r.x, r.y, r.w - bar, r.h}, &d.scroll.x, wide - bar, true)
 	if open do open_file(strings.clone(d.path, context.temp_allocator))
 }
 
@@ -1187,7 +1218,8 @@ diff_selection :: proc(d: ^Diff) -> (lo, hi: int) {return min(d.anchor, d.cursor
 
 // Selects text on one side, as in the editor.
 diff_mouse :: proc(d: ^Diff, r: Rect, half, gutter: f32) {
-	side := input.mouse.x < r.x + half ? 0 : 1
+	at := clamp(int((input.mouse.y - r.y + d.scroll.y)/gfx.line_h), 0, len(d.rows) - 1)
+	side := d.stacked ? d.rows[at].r < 0 ? 0 : 1 : input.mouse.x < r.x + half ? 0 : 1
 	start := input.pressed && app.drag == nil && hot(r)
 	if start {
 		app.focus = .Editor
@@ -1200,7 +1232,6 @@ diff_mouse :: proc(d: ^Diff, r: Rect, half, gutter: f32) {
 	if start && side != d.picked do d.picked, d.anchor, d.cursor = side, 0, 0
 
 	s := &d.side[side]
-	at := clamp(int((input.mouse.y - r.y + d.scroll.y)/gfx.line_h), 0, len(d.rows) - 1)
 	line := -1
 	for i := at; i >= 0 && line < 0; i -= 1 do line = side == 0 ? d.rows[i].l : d.rows[i].r // fillers belong to the line above
 	pos := 0

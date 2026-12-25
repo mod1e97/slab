@@ -4,7 +4,11 @@ import "base:runtime"
 import "core:strings"
 import "core:time"
 
-Diff_Row :: struct {l, r: int} // line numbers, -1 is a filler. Equal lines have changed = false.
+Diff_Row :: struct {
+	l, r:    int, // line numbers, -1 is a filler
+	pair:    int, // stacked: the line of the other side that this one replaces or is replaced by, or -1
+	changed: bool,
+}
 Diff_Side :: struct {
 	text:   []u8,
 	lines:  [dynamic]int,
@@ -17,8 +21,10 @@ Diff :: struct {
 	label:   string, // "Working Tree", "Index", short hash
 	key:     string, // identifies the tab
 	side:    [2]Diff_Side,
-	rows:    [dynamic]Diff_Row,
-	changed: [dynamic]bool,
+	lists:   [2][dynamic]Diff_Row, // side by side, and stacked: the removed lines of a change above the added ones
+	rows:    []Diff_Row, // the list that is shown
+	stacked: bool,
+	longest: int, // columns of the longest changed line
 	lang:    Lang,
 	scroll:  [2]f32,
 	anchor:  int, // the selection is between these, in the text of one side
@@ -38,8 +44,7 @@ Diff :: struct {
 
 diff_free :: proc(d: ^Diff) {
 	diff_clear(d)
-	delete(d.rows)
-	delete(d.changed)
+	for l in d.lists do delete(l)
 	delete(d.spoken.text)
 	for h in d.heard do delete(h)
 	delete(d.spoken.lines)
@@ -64,8 +69,8 @@ diff_clear :: proc(d: ^Diff) {
 		delete(s.text)
 		s.text = nil
 	}
-	clear(&d.rows)
-	clear(&d.changed)
+	for &l in d.lists do clear(&l)
+	d.rows = nil
 	clear(&d.spoken.text)
 }
 
@@ -75,7 +80,7 @@ diff_row :: proc(d: ^Diff, side, line: int) -> (row, other: int) {
 		here, there := r.l, r.r
 		if side == 1 do here, there = r.r, r.l
 		if there >= 0 do other = there
-		if here == line do return i, other
+		if here == line do return i, d.stacked && r.changed && r.pair >= 0 ? r.pair : other
 	}
 	return
 }
@@ -132,7 +137,8 @@ diff_tell :: proc(d: ^Diff) {
 }
 
 side_line :: proc(s: ^Diff_Side, i: int) -> string {
-	end := i + 1 < len(s.lines) ? s.lines[i + 1] - 1 : len(s.text)
+	end := i + 1 < len(s.lines) ? s.lines[i + 1] : len(s.text)
+	if end > s.lines[i] && s.text[end - 1] == '\n' do end -= 1 // the last line may not have one
 	return string(s.text[s.lines[i]:end])
 }
 
@@ -151,8 +157,9 @@ diff_set :: proc(d: ^Diff, left, right: []u8) {
 
 	a := make([]string, len(left) == 0 ? 0 : len(d.side[0].lines), context.temp_allocator)
 	b := make([]string, len(right) == 0 ? 0 : len(d.side[1].lines), context.temp_allocator)
-	for &s, i in a do s = side_line(&d.side[0], i)
-	for &s, i in b do s = side_line(&d.side[1], i)
+	// with their newlines, because a file can also lose only its last one
+	for &s, i in a do s = string(left[d.side[0].lines[i]:i + 1 < len(a) ? d.side[0].lines[i + 1] : len(left)])
+	for &s, i in b do s = string(right[d.side[1].lines[i]:i + 1 < len(b) ? d.side[1].lines[i + 1] : len(right)])
 	keep_a := make([]bool, len(a), context.temp_allocator)
 	keep_b := make([]bool, len(b), context.temp_allocator)
 	match_lines(a, b, keep_a, keep_b)
@@ -160,23 +167,33 @@ diff_set :: proc(d: ^Diff, left, right: []u8) {
 	i, j := 0, 0
 	for i < len(a) || j < len(b) {
 		if i < len(a) && j < len(b) && keep_a[i] && keep_b[j] {
-			append(&d.rows, Diff_Row{i, j})
-			append(&d.changed, false)
+			append(&d.lists[0], Diff_Row{i, j, -1, false})
+			append(&d.lists[1], Diff_Row{i, j, -1, false})
 			i += 1
 			j += 1
 			continue
 		}
 		// A changed block: pair removed and added lines side by side.
+		from := len(d.lists[0])
 		for {
 			l := i < len(a) && !keep_a[i] ? i : -1
 			r := j < len(b) && !keep_b[j] ? j : -1
 			if l < 0 && r < 0 do break
-			append(&d.rows, Diff_Row{l, r})
-			append(&d.changed, true)
+			append(&d.lists[0], Diff_Row{l, r, -1, true})
 			if l >= 0 do i += 1
 			if r >= 0 do j += 1
 		}
+		block := d.lists[0][from:]
+		for row in block do if row.l >= 0 do append(&d.lists[1], Diff_Row{row.l, -1, row.r, true})
+		for row in block do if row.r >= 0 do append(&d.lists[1], Diff_Row{-1, row.r, row.l, true})
 	}
+	d.longest = 0
+	for row in d.lists[1] do if row.changed {
+		s := row.l >= 0 ? side_line(&d.side[0], row.l) : side_line(&d.side[1], row.r)
+		d.longest = max(d.longest, len(s) < LEX_LIMIT ? col_of(s, len(s)) : len(s))
+	}
+	d.stacked = false
+	d.rows = d.lists[0][:]
 }
 
 diff_spoken :: proc(d: ^Diff) -> ^Buffer {
@@ -186,11 +203,11 @@ diff_spoken :: proc(d: ^Diff) -> ^Buffer {
 	for &h, side in d.heard do resize(&h, len(d.side[side].lines))
 	for i := 0; i < len(d.rows); {
 		end := i + 1
-		if d.changed[i] do for end < len(d.rows) && d.changed[end] do end += 1
-		for side in 0 ..< (d.changed[i] ? 2 : 1) do for row in d.rows[i:end] {
+		if d.rows[i].changed do for end < len(d.rows) && d.rows[end].changed do end += 1
+		for side in 0 ..< (d.rows[i].changed ? 2 : 1) do for row in d.rows[i:end] {
 			n := side == 0 ? row.l : row.r
 			if n < 0 do continue
-			if d.changed[i] do append(&b.text, side == 0 ? "Removed: " : "Added: ")
+			if row.changed do append(&b.text, side == 0 ? "Removed: " : "Added: ")
 			else do d.heard[1][row.r] = len(b.text)
 			d.heard[side][n] = len(b.text)
 			append(&b.text, side_line(&d.side[side], n))

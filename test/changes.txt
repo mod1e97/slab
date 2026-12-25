@@ -23,7 +23,7 @@ click -200 222
 wait
 expect-repo shop-api
 expect-tab README.md
-expect-diff 0:0* -1:1*
+expect-diff 0:0 -1:1*
 
 # discard all of site, not of the others
 confirm yes

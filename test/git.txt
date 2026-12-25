@@ -122,3 +122,14 @@ wait
 changes wide.txt
 wait
 expect-diff 0:0 1:1*
+
+# a deleted file is not offered, and an open commit says who made it
+sh git checkout -q . ; echo x > gone-soon.txt; git add gone-soon.txt; git commit -qm "Going" gone-soon.txt
+wait
+sh rm gone-soon.txt
+key cmd+p
+wait
+type gone-soon
+wait
+expect-list 
+key esc

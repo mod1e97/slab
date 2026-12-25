@@ -52,6 +52,7 @@ DARK := Theme{
 		.Text = {0xe6, 0xed, 0xf3, 255}, .Keyword = {0xff, 0x82, 0x79, 255}, .String = {0xa5, 0xd6, 0xff, 255}, .Number = {0x79, 0xc0, 0xff, 255},
 		.Comment = {0x9f, 0xa8, 0xb2, 255}, .Function = {0xd2, 0xa8, 0xff, 255}, .Type = {0xff, 0xa6, 0x57, 255}, .Const = {0x79, 0xc0, 0xff, 255},
 		.Variable = {0xff, 0xa6, 0x57, 255}, .Tag = {0x7e, 0xe7, 0x87, 255}, .Punct = {0xc9, 0xd1, 0xd9, 255},
+		.Heading = {0x79, 0xc0, 0xff, 255}, .Bold = {0xe6, 0xed, 0xf3, 255}, .Italic = {0xe6, 0xed, 0xf3, 255},
 	},
 }
 LIGHT := Theme{
@@ -75,6 +76,7 @@ LIGHT := Theme{
 		.Text = {0x1f, 0x23, 0x28, 255}, .Keyword = {0xb4, 0x1a, 0x26, 255}, .String = {0x0a, 0x30, 0x69, 255}, .Number = {0x05, 0x50, 0xae, 255},
 		.Comment = {0x54, 0x5d, 0x68, 255}, .Function = {0x68, 0x3b, 0xbe, 255}, .Type = {0x8c, 0x35, 0x00, 255}, .Const = {0x05, 0x50, 0xae, 255},
 		.Variable = {0x8c, 0x35, 0x00, 255}, .Tag = {0x11, 0x5c, 0x28, 255}, .Punct = {0x1f, 0x23, 0x28, 255},
+		.Heading = {0x05, 0x50, 0xae, 255}, .Bold = {0x1f, 0x23, 0x28, 255}, .Italic = {0x1f, 0x23, 0x28, 255},
 	},
 }
 theme := &DARK
@@ -653,7 +655,14 @@ code_line :: proc(lang: Lang, s: string, state: u8, x, y: f32, depth: int) {
 				}
 				col = code_text(s[i:i + 1], x, col, y, color)
 			}
-		} else do col = code_text(s[t.start:t.end], x, col, y, theme.tokens[t.kind], t.kind == .Comment ? FONT_CODE_ITALIC : FONT_CODE)
+		} else {
+			font := FONT_CODE
+			#partial switch t.kind {
+			case .Comment, .Italic: font = FONT_CODE_ITALIC
+			case .Bold, .Heading: font = FONT_CODE_BOLD
+			}
+			col = code_text(s[t.start:t.end], x, col, y, theme.tokens[t.kind], font)
+		}
 		at = t.end
 	}
 }
@@ -830,7 +839,8 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 		y := r.y + f32(l)*lh - b.scroll.y
 		s := line_string(b, l)
 		start := b.lines[l]
-		if conflict && is_marker(s) do fill({r.x, y, r.w, lh}, theme.match)
+		marker := conflict && is_marker(s)
+		if marker do fill({r.x, y, r.w, lh}, theme.button)
 		else if l == cur_line && focus && lo == hi do fill({r.x, y, r.w, lh}, theme.line)
 		line_number(l + 1, tx - 18, y, l == cur_line ? theme.text : theme.faint)
 		saved := push_clip(text_clip)
@@ -857,7 +867,8 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 			outline({x0 + f32(col_of(s, p - start))*cell - 1, y, cell + 2, lh}, theme.dim, 2, 1)
 		}
 
-		code_line(b.lang, s, b.states[l], x0, y, depth)
+		if marker do code_text(s, x0, 0, y, theme.bright)
+		else do code_line(b.lang, s, b.states[l], x0, y, depth)
 		depth += int(b.nest[l])
 
 		if l == cur_line {
@@ -981,7 +992,7 @@ matching_bracket :: proc(b: ^Buffer) -> (at, partner: int) {
 
 // Of two buttons next to each other the less likely one is plain.
 button :: proc(label: string, r: Rect, enabled := true, keys := "", tip := "", plain := false, loc := #caller_location) -> bool {
-	add_item(r, label, tip = with_keys(tip, keys), off = !enabled, loc = loc)
+	add_item(r, label, tip = with_keys(tip == "" && keys != "" ? label : tip, keys), off = !enabled, loc = loc)
 	h := enabled && hot(r)
 	down := h && input.down && app.drag == nil
 	if !enabled do fill(r, theme.hover, 4)
@@ -1238,7 +1249,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 				continue
 			}
 			if row.changed do fill({x, y, w, lh}, theme.diff[side])
-			line_number(n + 1, x + gutter - 26, y, row.changed ? theme.dim : theme.faint)
+			line_number((stacked && !row.changed ? row.r : n) + 1, x + gutter - 26, y, row.changed ? theme.dim : theme.faint)
 			if row.changed do code_text(side == 0 ? "−" : "+", x + gutter - 18, 0, y, side == 0 ? theme.deleted : theme.added)
 			saved := push_clip({x + gutter, r.y, room[side], r.h})
 			tx := x + gutter - d.scroll.x
@@ -1617,7 +1628,7 @@ git_ui :: proc(r: Rect) {
 	y := r.y + 30
 	lines := clamp(len(app.commit.lines), 1, 8)
 	fh := f32(lines)*18 + 10
-	field_ui(&app.commit, {r.x + 10, y, r.w - 20, fh}, .Commit, st.joining != .No ? "Message (empty keeps the one git has)" : app.multi ? fmt.tprintf("Message (⌘↩ to commit %s)", app.git.name) : fmt.tprintf("Message (⌘↩ to commit on “%s”)", st.branch))
+	field_ui(&app.commit, {r.x + 10, y, r.w - 20, fh}, .Commit, st.joining != .No ? "Message (optional)" : app.multi ? fmt.tprintf("Message (⌘↩ to commit %s)", app.git.name) : fmt.tprintf("Message (⌘↩ to commit on “%s”)", st.branch))
 	y += fh + 8
 
 	// Every repository with changes, in a fixed order. Doing something in one makes it the current one.
@@ -1631,6 +1642,10 @@ git_ui :: proc(r: Rect) {
 
 	br := Rect{r.x + 10, y, r.w - 20, 28}
 	idle := app.op_running == ""
+	if st.joining != .No && idle && br.w >= 230 { // the menu has it too
+		br.w -= 76
+		if button("Abort", {br.x + br.w + 8, br.y, 68, br.h}, tip = st.joining == .Merge ? "Go back to before the merge" : "Go back to before the rebase", plain = true) do command(.Abort)
+	}
 	switch {
 	case !idle && app.op_running != "Fetch": button(fmt.tprintf("%s…", app.op_running), br, false)
 	case slice.any_of_proc(st.changes[:], is_conflict):
@@ -1737,8 +1752,7 @@ git_ui :: proc(r: Rect) {
 							input.pressed = false
 						}
 						if icon_button("plus", "Stage All", {bx, hr.y, 24, 22}, 11) {
-							save_all()
-							git_op(repo, "Stage", {"add", "-A"})
+							stage(repo, {}, true)
 							input.pressed = false
 						}
 					}
@@ -1776,7 +1790,7 @@ git_ui :: proc(r: Rect) {
 								input.pressed = false
 							}
 						} else {
-							if icon_button("arrow.uturn.backward", fmt.tprintf("Discard Changes in %s…", name), {bx - 25, rr.y, 24, 22}, 11) {
+							if !is_conflict(c) && icon_button("arrow.uturn.backward", fmt.tprintf("Discard Changes in %s…", name), {bx - 25, rr.y, 24, 22}, 11) {
 								delete(app.target)
 								app.target = strings.clone(c.path)
 								set_repo(repo)
@@ -1811,6 +1825,12 @@ git_ui :: proc(r: Rect) {
 	if on_split do fill({r.x, y - 1, r.w, 3}, theme.accent)
 }
 
+ref_names :: proc(refs: string) -> string { // as people write them
+	s := refs
+	for p in ([]string{"HEAD -> ", "tag: ", "refs/heads/", "refs/remotes/", "refs/tags/"}) do s, _ = strings.remove_all(s, p, context.temp_allocator)
+	return s
+}
+
 graph_ui :: proc(r: Rect) {
 	above := app.rows // the changes are part of the same list for the keyboard
 	app.log_row = above
@@ -1820,7 +1840,7 @@ graph_ui :: proc(r: Rect) {
 	}
 	old := push_clip(r); defer gfx.clip = old
 	rows := 0
-	for c in app.git.log.commits do rows += 1 + (c.open && c.files != nil ? len(c.files.changes) : 0)
+	for c in app.git.log.commits do rows += c.open ? 2 + (c.files != nil ? len(c.files.changes) : 0) : 1
 	app.rows += rows
 	if rows == 0 do say(FONT_UI, "No commits yet", r.x + 12, r.y, 24, theme.dim, r.x + r.w - 8)
 	reveal_row(r, &app.log_scroll, above, rows)
@@ -1841,12 +1861,13 @@ graph_ui :: proc(r: Rect) {
 	for &c in app.git.log.commits {
 		rr := Rect{r.x, y, r.w, ROW_H}
 		files := c.open && c.files != nil ? len(c.files.changes) : 0
-		y += f32(1 + files)*ROW_H
+		below := c.open ? 1 + files : 0 // who and when, then the files
+		y += f32(1 + below)*ROW_H
 		item_row = i
-		i += 1 + files
+		i += 1 + below
 		if y < r.y - margin do continue
 		if rr.y > r.y + r.h + margin do break
-		it := add_item(rr, fmt.tprintf("%s, %s, %s", c.subject, c.author, c.when_), .Row, tip = fmt.tprintf("%s   %s, %s%s%s", short_hash(c.hash), c.author, c.when_, c.refs == "" ? "" : "   ", c.refs))
+		it := add_item(rr, fmt.tprintf("%s, %s, %s", c.subject, c.author, c.when_), .Row, tip = fmt.tprintf("%s   %s, %s%s%s", short_hash(c.hash), c.author, c.when_, c.refs == "" ? "" : "   ", ref_names(c.refs)))
 		it.fold = c.open ? .Open : .Closed
 		row_menu(it, rr, .Commit, "", c.hash)
 		if row_hot(rr) do fill(rr, theme.hover)
@@ -1873,35 +1894,41 @@ graph_ui :: proc(r: Rect) {
 		if is_head do fill({cx - 3, mid - 3, 6, 6}, theme.panel, 3)
 
 		x := lane_x(r, max(width, common)) + 14
-		right := r.x + r.w - 12
+		edge := r.x + r.w - 12
+		right := edge
 		refs := strings.split(c.refs, ", ", context.temp_allocator)
 		pills: f32
 		more := 0
-		names := make([dynamic]string, context.temp_allocator)
+		Pill :: struct {name: string, hue: Hue}
+		names := make([dynamic]Pill, context.temp_allocator)
 		if c.refs != "" do for ref in refs {
-			name := strings.trim_prefix(strings.trim_prefix(ref, "HEAD -> "), "tag: ")
+			name := ref_names(ref)
 			if strings.has_suffix(name, "/HEAD") do continue
+			hue := Hue(.Blue)
+			if strings.contains(ref, "refs/remotes/") do hue = .Purple
+			else if strings.contains(ref, "refs/tags/") do hue = .Green
 			w := min(text_width(FONT_SMALL, name), 130) + 16
 			if len(names) == 3 || len(names) > 0 && pills + w > (right - x)*0.6 {
 				more += 1
 				continue
 			}
-			append(&names, name)
+			append(&names, Pill{name, hue})
 			pills += w
 		}
-		pills = min(pills, (right - x)*0.6)
+		pills = min(pills - 4, (right - x)*0.6) // no gap after the last one
 		more_s := fmt.tprintf("+%d", more)
 		if more > 0 {
-			right -= text_width(FONT_SMALL, more_s) + 2
-			text(FONT_SMALL, more_s, right + 2, rr.y, rr.h, theme.dim)
+			right -= text_width(FONT_SMALL, more_s) + 6
+			text(FONT_SMALL, more_s, right + 6, rr.y, rr.h, theme.dim)
 		}
-		text(FONT_UI, c.subject, x, rr.y, rr.h, is_head ? theme.bright : theme.text, right - pills - 4)
+		text(FONT_UI, c.subject, x, rr.y, rr.h, is_head ? theme.bright : theme.text, right - max(pills, 0) - 4)
 		px := right - pills
-		for name in names {
+		for p in names {
+			name := p.name
 			w := min(text_width(FONT_SMALL, name), 130) + 12
 			if px + 24 > right do break
 			w = min(w, right - px)
-			fill({px, rr.y + 3, w, ROW_H - 6}, strings.contains(name, "/") ? theme.hue[.Purple] : theme.hue[.Blue], 8)
+			fill({px, rr.y + 3, w, ROW_H - 6}, theme.hue[p.hue], 8)
 			text(FONT_SMALL, name, px + 6, rr.y, rr.h, theme.editor, px + w - 4)
 			px += w + 4
 		}
@@ -1913,8 +1940,23 @@ graph_ui :: proc(r: Rect) {
 				job_start(j)
 			}
 		}
+		if c.open {
+			ir := Rect{r.x, rr.y + ROW_H, r.w, ROW_H}
+			item_row += 1
+			it := add_item(ir, fmt.tprintf("%s, %s, %s", c.author, c.when_, short_hash(c.hash)), .Row, tip = "Copy Hash")
+			it.level = 1
+			if row_hot(ir) do fill(ir, theme.hover)
+			for l in 0 ..< MAX_LANES do if c.down & (1 << uint(l)) != 0 do fill({lane_x(r, l) - 1, ir.y, 2, ROW_H}, theme.hue[Hue(l%6)])
+			end := edge - text_width(FONT_MONO, short_hash(c.hash))
+			text(FONT_MONO, short_hash(c.hash), end, ir.y, ir.h, theme.dim)
+			text(FONT_SMALL, fmt.tprintf("%s, %s", c.author, c.when_), x, ir.y, ir.h, theme.dim, end - 8)
+			if row_clicked(ir) {
+				clipboard_set(c.hash)
+				notify(fmt.tprintf("Copied %s", short_hash(c.hash)))
+			}
+		}
 		for f, n in (files > 0 ? c.files.changes[:] : nil) {
-			fr := Rect{r.x, rr.y + f32(n + 1)*ROW_H, r.w, ROW_H}
+			fr := Rect{r.x, rr.y + f32(n + 2)*ROW_H, r.w, ROW_H}
 			item_row += 1
 			it := add_item(fr, fmt.tprintf("%s, %s", f.path, mark_word(f.x)), .Row)
 			it.level = 1
@@ -1923,9 +1965,9 @@ graph_ui :: proc(r: Rect) {
 			for l in 0 ..< MAX_LANES do if c.down & (1 << uint(l)) != 0 do fill({lane_x(r, l) - 1, fr.y, 2, ROW_H}, theme.hue[Hue(l%6)])
 			m := mark_color(f.x == 'A' ? 'U' : f.x, theme.text)
 			file_icon(base_name(f.path), {x, fr.y, 18, fr.h})
-			end := text(FONT_UI, base_name(f.path), x + 22, fr.y, fr.h, theme.text, name_end(f.path, x + 22, right - 16), middle = true)
-			if end + 16 < right - 16 do text(FONT_SMALL, dir_name(f.path), end + 8, fr.y, fr.h, theme.dim, right - 16, middle = true)
-			text(FONT_TAG, letter(f.x), right - 8, fr.y, fr.h, m)
+			end := text(FONT_UI, base_name(f.path), x + 22, fr.y, fr.h, theme.text, name_end(f.path, x + 22, edge - 16), middle = true)
+			if end + 16 < edge - 16 do text(FONT_SMALL, dir_name(f.path), end + 8, fr.y, fr.h, theme.dim, edge - 16, middle = true)
+			text(FONT_TAG, letter(f.x), edge - 8, fr.y, fr.h, m)
 			if row_clicked(fr) do open_commit_file(&c, f)
 		}
 	}

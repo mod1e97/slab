@@ -8,7 +8,7 @@ import "core:strings"
 
 Lang :: enum u8 {Plain, Ts, Php, Odin, C, Go, Rust, Swift, Python, Shell, Json, Css, Html, Sql, Yaml, Markdown}
 
-Token_Kind :: enum u8 {Text, Keyword, String, Number, Comment, Function, Type, Const, Variable, Tag, Punct}
+Token_Kind :: enum u8 {Text, Keyword, String, Number, Comment, Function, Type, Const, Variable, Tag, Punct, Heading, Bold, Italic}
 Token :: struct {start, end: int, kind: Token_Kind}
 
 Lang_Info :: struct {
@@ -168,16 +168,29 @@ lex_line :: proc(lang: Lang, line: string, state: u8, out: ^[dynamic]Token, nest
 			return state
 		}
 		if strings.has_prefix(t, "#") {
-			put(out, 0, len(s), .Const)
+			put(out, 0, len(s), .Heading)
 			return 0
 		}
-		code := false
 		from := 0
-		for i in 0 ..< len(s) do if s[i] == '`' {
-			if code do put(out, from, i + 1, .String)
-			else do put(out, from, i, .Text)
-			from = code ? i + 1 : i
-			code = !code
+		for i := 0; i < len(s); {
+			c := s[i]
+			if c != '`' && c != '*' && c != '_' {
+				i += 1
+				continue
+			}
+			n := 1 // `code`, *italic*, **bold**, the same with _
+			for i + n < len(s) && s[i + n] == c do n += 1
+			mark := s[i:i + n]
+			end := i + n < len(s) ? strings.index(s[i + n:], mark) : -1
+			if c != '`' && (n > 3 || end <= 0 || s[i + n] == ' ' || s[i + n + end - 1] == ' ' || c == '_' && (i > 0 && is_ident(s[i - 1]) || i + 2*n + end < len(s) && is_ident(s[i + 2*n + end]))) do end = -1
+			if end < 0 {
+				i += n
+				continue
+			}
+			put(out, from, i, .Text)
+			from = i + 2*n + end
+			put(out, i, from, c == '`' ? .String : n == 1 ? .Italic : .Bold)
+			i = from
 		}
 		put(out, from, len(s), .Text)
 		return 0

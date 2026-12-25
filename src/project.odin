@@ -158,7 +158,7 @@ op_env :: proc() -> []string {
 	}
 	for e in env do if !(jobs.login_path != "" && strings.has_prefix(e, "PATH=")) do append(&out, e)
 	if jobs.login_path != "" do append(&out, strings.concatenate({"PATH=", jobs.login_path}))
-	append(&out, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1", "GIT_LITERAL_PATHSPECS=1", "GIT_EDITOR=true")
+	append(&out, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1", "GIT_EDITOR=true")
 	return out[:]
 }
 
@@ -186,7 +186,7 @@ job_run :: proc(j: ^Job) {
 		}
 	case .Log:
 		out: string
-		out, j.ok = git(j.repo, "log", "--branches", "--remotes", "HEAD", "--topo-order", "-n", fmt.aprint(j.n),
+		out, j.ok = git(j.repo, "log", "--branches", "--remotes", "HEAD", "--topo-order", "--decorate=full", "-n", fmt.aprint(j.n),
 			"--format=%H%x1f%P%x1f%D%x1f%an%x1f%ar%x1f%s", "-z")
 		if j.ok do parse_log(j, out)
 	case .Op:
@@ -231,6 +231,19 @@ job_run :: proc(j: ^Job) {
 		}
 	case .Files:
 		list_files(j)
+		gone: map[string]bool // git still lists what was only deleted from disk
+		for name in (len(j.names) > 0 ? j.names : []string{""}) {
+			out, _ := git(name == "" ? j.repo : strings.concatenate({j.repo, "/", name}), "ls-files", "-z", "-d")
+			for path in strings.split_iterator(&out, "\x00") do if path != "" do gone[name == "" ? path : strings.concatenate({name, "/", path})] = true
+		}
+		if len(gone) > 0 {
+			n := 0
+			for path in j.files do if !gone[path] {
+				j.files[n] = path
+				n += 1
+			}
+			resize(&j.files, n)
+		}
 		j.ok = true
 	case .Search:
 		list_files(j)
@@ -586,7 +599,7 @@ repos_pump :: proc() {
 // The common ways to fail in plain words, "" for the others.
 git_reason :: proc(said: string) -> string {
 	KNOWN :: [][2]string{
-		{"CONFLICT", "Both sides changed the same lines. Resolve the files marked with C, stage them and commit."},
+		{"CONFLICT", "Both sides changed the same lines. Resolve the files marked with C and stage them to go on."},
 		{"would be overwritten", "It would overwrite files that you changed. Commit or discard those changes first."},
 		{"[rejected]", "There are new commits on the other side. Sync again to get them first."},
 		{"Could not resolve host", "The server was not found. Check the internet connection."},
@@ -595,7 +608,9 @@ git_reason :: proc(said: string) -> string {
 		{"Authentication failed", "The server did not accept the sign-in. Sign in with git in a terminal, then try again."},
 		{"could not read Username", "The server wants a sign-in. Sign in with git in a terminal, then try again."},
 		{"Permission denied (publickey", "The server did not accept the SSH key."},
-		{"does not appear to be a git repository", "This repository has no remote that can be reached. Add one with “git remote add origin”."},
+		{"'origin' does not appear to be a git repository", "This repository has no remote yet. Add one with “git remote add origin URL”."},
+		{"does not appear to be a git repository", "There is no repository at the address of the remote. See it with “git remote -v”."},
+		{"epository not found", "There is no repository at the address of the remote, or you may not see it. Check it with “git remote -v”."},
 		{"unable to auto-detect email", "Git does not know who you are. Set user.name and user.email with “git config”."},
 		{"index.lock", "Another git command is running here. Try again when it is done."},
 	}
@@ -814,6 +829,7 @@ job_finished :: proc(j: ^Job) {
 		}
 		job_free(r.status)
 		r.status = j
+		if b := active_buffer(); b != nil && repo_of(b.path) == r && app.blame_key != {} && app.blame_due == {} do app.blame_due = time.tick_now() // it may be committed now
 		for t in app.tabs do if d := t.diff; d != nil && d.repo == r.path && (d.args[1] == "" || strings.has_prefix(d.args[1], ":")) do load_diff(d)
 	case .Log:
 		if r != nil do r.log_running, r.log_failed = false, !j.ok

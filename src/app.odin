@@ -32,7 +32,7 @@ Pal_Item :: struct {
 	create: bool, // a branch that is not there yet
 }
 Menu :: enum {None, Tree, Tab, Change, File, Commit}
-Ask :: enum {None, Discard, Discard_All, Trash, Replace_All}
+Ask :: enum {None, Discard, Discard_All, Trash, Replace_All, Stage, Abort}
 
 app: struct {
 	root:         string, // folder shown
@@ -418,6 +418,8 @@ app_tick :: proc() {
 	case .None:
 	case .Trash: ask_trash(app.target)
 	case .Replace_All: ask_replace_all()
+	case .Stage: ask_stage(app.target)
+	case .Abort: ask_abort()
 	case .Discard, .Discard_All: ask_discard(ask == .Discard_All, app.target)
 	}
 }
@@ -471,6 +473,39 @@ ask_discard :: proc(all: bool, path: string) {
 	for t in trash do if !move_to_trash(t) do notify(fmt.tprintf("Could not move %s to the Trash", base_name(t)), bad = true)
 	if len(restore) > 3 do git_op(app.git, "Discard", restore[:])
 	disk_changed(app.git.path)
+}
+
+// Git takes a file in conflict as resolved once it is staged, also when nobody touched it.
+ask_stage :: proc(path: string) {
+	win.redraw = true
+	if app.git.status == nil do return
+	save_all()
+	path := strings.clone(path, context.temp_allocator)
+	marked := make([dynamic]string, context.temp_allocator)
+	for c in app.git.status.changes do if is_conflict(c) && (path == "" || path == c.path) {
+		data, _ := os.read_entire_file(strings.concatenate({app.git.path, "/", c.path}, context.temp_allocator), context.temp_allocator)
+		text := string(data)
+		for l in strings.split_lines_iterator(&text) do if strings.has_prefix(l, "<<<<<<< ") || strings.has_prefix(l, ">>>>>>> ") {
+			append(&marked, strings.clone(c.path, context.temp_allocator))
+			break
+		}
+	}
+	if n := len(marked); n > 0 {
+		title := n == 1 ? fmt.tprintf("“%s” still has conflict markers. Stage it anyway?", base_name(marked[0])) : fmt.tprintf("%d files still have conflict markers. Stage them anyway?", n)
+		if !confirm(title, "Both versions and the lines with <<<<<<< and >>>>>>> would be committed.", "Stage Anyway") do return
+	}
+	if path == "" do git_op(app.git, "Stage", {"add", "-A"})
+	else do git_op(app.git, "Stage", {"add", "-A", "--", path})
+}
+
+ask_abort :: proc() {
+	win.redraw = true
+	if app.git.status == nil || app.git.status.joining == .No do return
+	merge := app.git.status.joining == .Merge
+	name := merge ? "Abort Merge" : "Abort Rebase"
+	if !confirm(merge ? "Abort the merge?" : "Abort the rebase?", "What you resolved so far is lost. Your commits stay as they were before.", name, lost = true) || git_busy() do return
+	save_all()
+	git_op(app.git, name, {merge ? "merge" : "rebase", "--abort"})
 }
 
 ask_replace_all :: proc() {
@@ -844,6 +879,7 @@ commit_now :: proc() {
 	msg := strings.trim_space(string(app.commit.text[:]))
 	if msg == "" do set_field(&app.commit, "") // so that the field can say what is missing
 	if app.git.status == nil || len(app.git.status.changes) == 0 && app.git.status.joining == .No do return
+	join := app.git.status.joining
 	names := make([dynamic]string, context.temp_allocator)
 	for c in app.git.status.changes do if is_conflict(c) do append(&names, strings.clone(c.path, context.temp_allocator))
 	if len(names) > 0 {
@@ -854,11 +890,12 @@ commit_now :: proc() {
 				break
 			}
 		}
-		if len(names) == 1 do notify(fmt.tprintf("%s is in conflict. Edit it to what it should be, then stage it and commit.", names[0]), bad = true)
-		else do notify(fmt.tprintf("%d files are in conflict: %s. Edit them to what they should be, then stage them and commit.", len(names), strings.join(names[:], ", ", context.temp_allocator)), bad = true)
+		next := join == .Merge ? "finish the merge" : join == .Rebase ? "continue the rebase" : "commit"
+		if len(names) == 1 do notify(fmt.tprintf("%s is in conflict. Edit it to what it should be, then stage it and %s.", names[0], next), bad = true)
+		else do notify(fmt.tprintf("%d files are in conflict: %s. Edit them to what they should be, then stage them and %s.", len(names), strings.join(names[:], ", ", context.temp_allocator), next), bad = true)
 		return
 	}
-	if msg == "" && app.git.status.joining == .No {
+	if msg == "" && join == .No {
 		app.no_message = true // the field says so
 		app.focus = .Commit
 		return
@@ -871,7 +908,7 @@ commit_now :: proc() {
 	save_all()
 	staged := false
 	for c in app.git.status.changes do if c.x != ' ' && c.x != '?' do staged = true
-	if join := app.git.status.joining; join != .No { // git has a message for these
+	if join != .No { // git has a message for these
 		ops := make([dynamic][]string, context.temp_allocator)
 		if !staged do append(&ops, []string{"add", "-A"})
 		if msg != "" do append(&ops, []string{"commit", "-m", msg})
@@ -893,10 +930,21 @@ sync_now :: proc() {
 	else do git_op(app.git, "Sync Changes", {"pull"}, {"push"}) // there can be more to pull than the last fetch saw
 }
 
-stage :: proc(r: ^Repo, c: Change, on: bool) {
+stage :: proc(r: ^Repo, c: Change, on: bool) { // no path is all files
 	if on {
+		conflict := false
+		if r.status != nil do for o in r.status.changes do if is_conflict(o) && (c.path == "" || c.path == o.path) do conflict = true
+		if conflict {
+			delete(app.target)
+			app.target = strings.clone(c.path)
+			set_repo(r)
+			app.ask = .Stage
+			win.redraw = true
+			return
+		}
 		save_all()
-		git_op(r, "Stage", {"add", "-A", "--", c.path})
+		if c.path == "" do git_op(r, "Stage", {"add", "-A"})
+		else do git_op(r, "Stage", {"add", "-A", "--", c.path})
 	} else if c.old != "" do git_op(r, "Unstage", {"reset", "-q", "--", c.path, c.old})
 	else do git_op(r, "Unstage", {"reset", "-q", "--", c.path})
 }
@@ -915,7 +963,7 @@ current_change :: proc() -> (r: ^Repo, c: Change) {
 }
 
 // The commands of the menu bar that have no key everywhere. Without run it only says whether there is something to do.
-Command :: enum {New_Folder, Rename, Trash, Reveal, Replace, Replace_All, Replace_In_Files, Match_Case, Commit, Sync, Branches, Stage, Unstage, Discard, Stage_All, Unstage_All, Discard_All, Refresh, Collapse_All, Close_Others, Close_All}
+Command :: enum {New_Folder, Rename, Trash, Reveal, Replace, Replace_All, Replace_In_Files, Match_Case, Commit, Abort, Sync, Branches, Stage, Unstage, Discard, Stage_All, Unstage_All, Discard_All, Refresh, Collapse_All, Close_Others, Close_All}
 
 command :: proc(c: Command, run := true) -> (ok: bool) {
 	if run && app.pal_mode != .None do close_palette()
@@ -947,10 +995,12 @@ command :: proc(c: Command, run := true) -> (ok: bool) {
 			if app.results != nil do start_search()
 		}
 	case .Commit:
-		if ok = st != nil && len(st.changes) > 0; ok && run {
+		if ok = st != nil && (len(st.changes) > 0 || st.joining != .No); ok && run {
 			show_view(.Git)
 			commit_now()
 		}
+	case .Abort:
+		if ok = st != nil && st.joining != .No; ok && run do app.ask, win.redraw = .Abort, true
 	case .Sync:
 		if ok = st != nil; ok && run do sync_now()
 	case .Branches:
@@ -987,10 +1037,7 @@ command :: proc(c: Command, run := true) -> (ok: bool) {
 		if !ok || !run do break
 		if c == .Discard_All do ask_discard(true, "")
 		else if c == .Unstage_All do git_op(app.git, "Unstage", {"reset", "-q"})
-		else {
-			save_all()
-			git_op(app.git, "Stage", {"add", "-A"})
-		}
+		else do stage(app.git, {}, true)
 	}
 	return
 }

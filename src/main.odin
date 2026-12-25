@@ -543,6 +543,7 @@ make_menu :: proc() {
 	press(m, "Previous Tab", "\t", {.Ctrl, .Shift})
 	m = sub(bar, "Git")
 	run(m, "Commit", .Commit)
+	run(m, "Abort Merge or Rebase…", .Abort)
 	run(m, "Sync Changes", .Sync)
 	run(m, "Switch Branch…", .Branches)
 	line(m)

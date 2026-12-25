@@ -68,7 +68,7 @@ is described to VoiceOver. A divider moves with the arrows once â‡¥ is on it; â†
 The branch in the status bar switches branches. Type a name that does not exist to create it.
 
 When a pull stops at a conflict, Resolve Conflict opens the file at the first one. Edit it and stage it, and the same button
-finishes the merge or the rebase.
+finishes the merge or the rebase. Abort goes back to how it was before the pull.
 
 Files save themselves a second after the last edit. If a file also changed on disk, slab does not overwrite it.
 
@@ -87,7 +87,8 @@ Replace All changes files that are not open directly on disk, in the background;
 
 Session files live in the folder `SLAB_STATE` names, or Application Support.
 
-Not there: built-in terminal, multiple cursors, git marks in the gutter.
+Not there: built-in terminal, multiple cursors, git marks in the gutter, scripts written from right to left or with joined
+letters (they are shown letter by letter).
 
 ## License
 

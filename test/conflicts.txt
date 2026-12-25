@@ -10,16 +10,38 @@ wait
 sync
 wait
 expect-item Button Resolve Conflict
-expect-said Sync Changes failed\nBoth sides changed the same lines. Resolve the files marked with C, stage them and commit.
+expect-said Sync Changes failed\nBoth sides changed the same lines. Resolve the files marked with C and stage them to go on.
 key esc
 wait
 # commit shows where, and says what to do
 commit
 wait
 expect-tab app.ts
-expect-state changes=1 ahead=2 hits=0 notice=src/app.ts is in conflict. Edit it to what it should be, then stage it and commit.
-key cmd+shift+right
-key cmd+c
+expect-state changes=1 ahead=2 hits=0 notice=src/app.ts is in conflict. Edit it to what it should be, then stage it and finish the merge.
+# staging it with the markers of git still in it asks first
+stage src/app.ts
+wait
+expect-item Button Resolve Conflict
+confirm yes
+stage src/app.ts
+wait
+expect-item Button Finish Merge
+expect-menu Commit on
+# giving up brings back what was there, after a question
+confirm no
+menu Abort
+wait
+expect-item Button Finish Merge
+confirm yes
+menu Abort
+wait
+expect-item Button Branch main
+expect-state changes=0 ahead=2 hits=0 notice=
+expect-menu Abort off
+confirm no
+sync
+wait
+key esc
 sh git show origin/main:src/app.ts > src/app.ts
 stage src/app.ts
 wait
@@ -62,3 +84,16 @@ expect-item Button Branch main
 expect-message 
 expect-state changes=0 ahead=2 hits=0 notice=
 sh test "$(git log -2 --format=%s | tr '\n' ,)" = "Mine b, joined,Mine a,"
+
+# aborting a rebase
+sh cd ../other; git pull -q; echo again > b.txt; git add -A; git commit -qm "Again"; git push -q
+sh echo ours > b.txt; git add -A; git commit -qm "Ours"
+wait
+sync
+wait
+expect-item Button Resolve Conflict
+confirm yes
+access-press Abort
+wait
+expect-item Button Branch main
+expect-file b.txt ours\n

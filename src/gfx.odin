@@ -6,8 +6,10 @@ package slab
 // Layout is in points; quads are in pixels.
 
 import "base:intrinsics"
+import "core:hash"
 import "core:math"
 import "core:slice"
+import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
 import CF "core:sys/darwin/CoreFoundation"
@@ -36,7 +38,7 @@ Quad :: struct {
 	rect:   [4]f32,
 	uv:     [4]u16, // of a glyph; a box has only x, the width of its outline, or y, how far its shadow fades
 	color:  Color,
-	radius: f32,    // below zero: the box goes on outside rect, by uv pixels on the left, top, right and bottom
+	radius: f32,    // above zero with uv.z: a glyph in color. Below zero: the box goes on outside rect, by uv pixels on the left, top, right and bottom
 }
 #assert(size_of(Quad) == 32)
 
@@ -60,10 +62,13 @@ FONT_MONO :: Font_Id(5) // code in lists
 FONT_UI_ITALIC :: Font_Id(6)
 FONT_TITLE :: Font_Id(7)
 FONT_CODE_ITALIC :: Font_Id(8) // comments
+FONT_CODE_BOLD :: Font_Id(9) // headings of Markdown
 
 Glyph_Key :: struct {font: Font_Id, glyph: CG.Glyph}
-Glyph_Slot :: struct {u, v, w, h: u16, ox, oy: f32}
-Rune_Glyph :: struct {font: Font_Id, glyph: CG.Glyph, advance: f32}
+Glyph_Slot :: struct {u, v, w, h: u16, ox, oy: f32, color: bool} // in color a pixel is four bytes of the atlas
+Emoji_Key :: struct {hash: u64, font: Font_Id}
+Emoji :: struct {slot: Glyph_Slot, advance: f32}
+Rune_Glyph :: struct {font: Font_Id, glyph: CG.Glyph, advance: f32, color: bool}
 Icon_Key :: struct {name: string, size: f32}
 
 gfx: struct {
@@ -80,13 +85,14 @@ gfx: struct {
 	size:          [2]f32, // units
 	px:            [2]int,
 	fonts:         [dynamic]CT.FontRef, // indexed by Font_Id, fallbacks appended
-	base:          [9]Font,
+	base:          [10]Font,
 	cell:          f32, // code cell width in units
 	line_h:        f32, // code line height in units
 	glyphs:        map[Glyph_Key]Glyph_Slot,
 	runes:         map[u64]Rune_Glyph,
 	ligatures:     map[[8]u8][8]CG.Glyph,
 	icons:         map[Icon_Key]Glyph_Slot,
+	emoji:         map[Emoji_Key]Emoji,
 	pack_x, pack_y, pack_h: int,
 	atlas_full:    bool,
 	scratch:       CG.ContextRef,
@@ -166,6 +172,7 @@ gfx_set_fonts :: proc(scale: f32) {
 	make_font(italic != nil ? italic : CT.FontRef(CF.Retain(CF.TypeRef(ui))), 6)
 	make_font(CT.FontCreateUIFontForLanguage(.EmphasizedSystem, 22 * s, nil), 7)
 	make_font(code_font("JetBrainsMono-Italic", "Menlo-Italic", 15 * s), 8)
+	make_font(code_font("JetBrainsMono-Bold", "Menlo-Bold", 15 * s), 9)
 
 	code := &gfx.base[0]
 	gfx.cell = code.advances['0'] / scale
@@ -175,6 +182,7 @@ gfx_set_fonts :: proc(scale: f32) {
 atlas_reset :: proc() {
 	clear(&gfx.glyphs)
 	clear(&gfx.icons)
+	clear(&gfx.emoji)
 	gfx.pack_x, gfx.pack_y, gfx.pack_h = 0, 0, 0
 	gfx.atlas_full = false
 }
@@ -224,7 +232,7 @@ glyph_slot :: proc(font: Font_Id, glyph: CG.Glyph) -> Glyph_Slot {
 rune_glyph :: proc(font: Font_Id, r: rune) -> Rune_Glyph {
 	if r < 128 {
 		f := &gfx.base[font]
-		return {font, f.glyphs[r], f.advances[r]}
+		return {font, f.glyphs[r], f.advances[r], false}
 	}
 	key := u64(font) << 32 | u64(r)
 	if g, ok := gfx.runes[key]; ok do return g
@@ -258,8 +266,76 @@ rune_glyph :: proc(font: Font_Id, r: rune) -> Rune_Glyph {
 	adv: CG.Size
 	CT.FontGetAdvancesForGlyphs(gfx.fonts[out.font], .Horizontal, &out.glyph, &adv, 1)
 	out.advance = f32(adv.width)
+	out.color = .ColorGlyphs in CT.FontGetSymbolicTraits(gfx.fonts[out.font])
 	gfx.runes[key] = out
 	return out
+}
+
+scratch_rgba :: proc() -> [^]u8 { // cleared
+	if gfx.scratch_rgba == nil {
+		gfx.scratch_rgba = CG.BitmapContextCreate(nil, 128, 128, 8, 128*4, CG.ColorSpaceCreateDeviceRGB(), transmute(CG.BitmapInfo)u32(1)) // premultiplied last
+		gfx.scratch_rgba_px = ([^]u8)(CG.BitmapContextGetData(gfx.scratch_rgba))
+	}
+	slice.zero(gfx.scratch_rgba_px[:128*128*4])
+	return gfx.scratch_rgba_px
+}
+
+// How many bytes belong to the first character of s, and its cells in code. Accents belong to the letter before
+// them, and an emoji can be several joined ones, with a skin tone, or a pair of letters that make a flag.
+next_char :: proc(s: string) -> (n, cells: int) {
+	if len(s) == 1 || s[0] < 128 && s[1] < 128 do return 1, 1
+	is_flag :: proc(r: rune) -> bool {return r >= 0x1F1E6 && r <= 0x1F1FF}
+	first: rune
+	first, n = utf8.decode_rune_in_string(s)
+	cells = rune_cells(first)
+	if first < ' ' do return
+	last := first
+	for n < len(s) && s[n] >= 128 {
+		r, size := utf8.decode_rune_in_string(s[n:])
+		joins := rune_cells(r) == 0 || r >= 0x1F3FB && r <= 0x1F3FF || last == 0x200D && r > 0x2190 || last == first && is_flag(first) && is_flag(r)
+		if !joins do break
+		if r == 0xFE0F do cells = 2 // the one in color
+		last = r
+		n += size
+	}
+	return
+}
+
+// The first character of s in color, drawn as a whole. ok is false for all that is not an emoji.
+emoji :: proc(font: Font_Id, s: string) -> (e: Emoji, ok: bool) {
+	r, _ := utf8.decode_rune_in_string(s)
+	if !rune_glyph(font, r).color && !strings.contains(s, "\uFE0F") do return
+	key := Emoji_Key{hash.fnv64a(transmute([]u8)s), font}
+	if e, ok = gfx.emoji[key]; ok do return e, e.advance > 0
+
+	str := cfstr(s); defer CF.Release(CF.TypeRef(str))
+	k, v := rawptr(CT.kFontAttributeName), rawptr(gfx.fonts[font])
+	attrs := CF.DictionaryCreate(nil, &k, &v, 1, &CF.kTypeDictionaryKeyCallBacks, &CF.kTypeDictionaryValueCallBacks)
+	defer CF.Release(CF.TypeRef(attrs))
+	as := CF.AttributedStringCreate(nil, str, attrs); defer CF.Release(CF.TypeRef(as))
+	line := CT.LineCreateWithAttributedString(as); defer CF.Release(CF.TypeRef(line))
+	ascent, descent: CG.Float
+	width := f32(CT.LineGetTypographicBounds(line, &ascent, &descent, nil))
+	w, h := min(int(math.ceil(width)) + 2, 128), min(int(math.ceil(f32(ascent + descent))) + 2, 128)
+	px := scratch_rgba()
+	CG.ContextSetTextPosition(gfx.scratch_rgba, 1, math.ceil(descent) + 1)
+	CT.LineDraw(line, gfx.scratch_rgba)
+	px = px[(128 - h)*128*4:]
+	colored := false // or a character that only comes in black, which is drawn like text
+	for y in 0 ..< h do for x in 0 ..< w {
+		p := px[(y*128 + x)*4:]
+		if p[0] | p[1] | p[2] != 0 do colored = true
+		p[0], p[2] = p[2], p[0] // as on screen
+	}
+	if colored {
+		e.slot, ok = atlas_put(px, 128*4, w*4, h)
+		if !ok do return
+		e.slot.w, e.slot.color = u16(w), true
+		e.slot.ox, e.slot.oy = -1, f32(math.ceil(descent)) + 1 - f32(h)
+		e.advance = width
+	}
+	gfx.emoji[key] = e
+	return e, colored
 }
 
 // --- quads
@@ -310,9 +386,10 @@ outline :: proc(r: Rect, color: Color, radius, width: f32) {
 // Around r only: what casts it has to be drawn on top.
 shadow :: proc(r: Rect, color: Color) {
 	if gfx.quad_count == MAX_QUADS do return
-	BLUR :: 20
+	BLUR :: 24
+	OUT :: 16 // the rest is behind r, so that there is no edge where the shadow begins
 	s := gfx.scale
-	gfx.quads[gfx.quad_count] = {rect = [4]f32{r.x - BLUR, r.y - BLUR + 6, r.w + 2*BLUR, r.h + 2*BLUR}*s, uv = {0, u16(BLUR*s), 0, 0}, color = color, radius = BLUR*s}
+	gfx.quads[gfx.quad_count] = {rect = [4]f32{r.x - OUT, r.y - OUT + 4, r.w + 2*OUT, r.h + 2*OUT}*s, uv = {0, u16(BLUR*s), 0, 0}, color = color, radius = BLUR*s}
 	gfx.quad_count += 1
 }
 
@@ -327,8 +404,9 @@ put_slot :: proc(slot: Glyph_Slot, x, y: f32, color: Color) {
 	if cx1 <= cx0 || cy1 <= cy0 do return
 	gfx.quads[gfx.quad_count] = {
 		rect  = {cx0, cy0, cx1 - cx0, cy1 - cy0},
-		uv    = {slot.u + u16(cx0 - x0), slot.v + u16(cy0 - y0), u16(cx1 - cx0), u16(cy1 - cy0)},
+		uv    = {slot.u + u16(cx0 - x0)*(slot.color ? 4 : 1), slot.v + u16(cy0 - y0), u16(cx1 - cx0), u16(cy1 - cy0)},
 		color = color,
+		radius = slot.color ? 1 : 0,
 	}
 	gfx.quad_count += 1
 }
@@ -341,8 +419,35 @@ baseline :: proc(font: Font_Id, y, h: f32) -> f32 {
 
 text_width :: proc(font: Font_Id, s: string) -> f32 {
 	w: f32
-	for r in s do w += rune_glyph(font, r).advance
+	for i := 0; i < len(s); {
+		n, _ := next_char(s[i:])
+		w += char_width(font, s[i:i + n])
+		i += n
+	}
 	return w / gfx.scale
+}
+
+char_width :: proc(font: Font_Id, s: string) -> (w: f32) { // in pixels
+	if s[0] < ' ' do return 0
+	if len(s) == 1 do return rune_glyph(font, rune(s[0])).advance
+	if e, ok := emoji(font, s); ok do return e.advance
+	for r in s do w += rune_glyph(font, r).advance
+	return
+}
+
+// Draws one character, x and base in pixels.
+draw_char :: proc(font: Font_Id, s: string, x, base: f32, color: Color, room: f32 = 0) {
+	if len(s) > 1 do if e, ok := emoji(font, s); ok {
+		put_slot(e.slot, x + max(room - e.advance, 0)*0.5 + e.slot.ox, base + e.slot.oy, color)
+		return
+	}
+	x := x
+	for r in s {
+		g := rune_glyph(font, r)
+		slot := glyph_slot(g.font, g.glyph)
+		put_slot(slot, x + slot.ox, base + slot.oy, color)
+		x += g.advance
+	}
 }
 
 // Draws one line vertically centered in [y, y+h]. What does not fit before max_x becomes an ellipsis, at the
@@ -356,19 +461,20 @@ text :: proc(font: Font_Id, s: string, x, y, h: f32, color: Color, max_x: f32 = 
 	tail := len(s) // where the text goes on after the ellipsis
 	if !fits && middle {
 		room := (limit - pen - dots.advance)*0.45
-		for tail > 0 {
-			r, n := utf8.decode_last_rune_in_string(s[:tail])
-			w := rune_glyph(font, r).advance
-			if w > room do break
-			room -= w
-			tail -= n
+		rest := text_width(font, s)*gfx.scale
+		for i := 0; i < len(s) && rest > room; {
+			n, _ := next_char(s[i:])
+			rest -= char_width(font, s[i:i + n])
+			i += n
+			tail = i
 		}
-		for r in s[tail:] do limit -= rune_glyph(font, r).advance
+		limit -= rest
 	}
-	for r, i in s {
-		if r < ' ' do continue
-		g := rune_glyph(font, r)
-		if !fits && i < tail && pen + g.advance + dots.advance > limit {
+	for i := 0; i < len(s); {
+		n, _ := next_char(s[i:])
+		c := s[i:i + n]
+		w := char_width(font, c)
+		if !fits && i < tail && pen + w + dots.advance > limit {
 			if pen + dots.advance <= limit {
 				slot := glyph_slot(dots.font, dots.glyph)
 				put_slot(slot, pen + slot.ox, base + slot.oy, color)
@@ -377,9 +483,9 @@ text :: proc(font: Font_Id, s: string, x, y, h: f32, color: Color, max_x: f32 = 
 			if tail < len(s) do return text(font, s[tail:], pen/gfx.scale, y, h, color)
 			break
 		}
-		slot := glyph_slot(g.font, g.glyph)
-		put_slot(slot, pen + slot.ox, base + slot.oy, color)
-		pen += g.advance
+		if c[0] >= ' ' do draw_char(font, c, pen, base, color)
+		pen += w
+		i += n
 	}
 	return pen / gfx.scale
 }
@@ -417,9 +523,12 @@ ligature_glyphs :: proc(s: string) -> [8]CG.Glyph {
 rune_cells :: proc(r: rune) -> int {
 	if r < 0x300 do return 1
 	switch r {
-	case 0x300 ..= 0x36F, 0x200B ..= 0x200D, 0xFE00 ..= 0xFE0F, 0x20D0 ..= 0x20FF:
+	case 0x300 ..= 0x36F, 0x200B ..= 0x200D, 0xFE00 ..= 0xFE0F, 0x20D0 ..= 0x20FF, 0xE0020 ..= 0xE007F:
 		return 0
-	case 0x1100 ..= 0x115F, 0x2E80 ..= 0xA4CF, 0xAC00 ..= 0xD7A3, 0xF900 ..= 0xFAFF, 0xFE30 ..= 0xFE6F, 0xFF00 ..= 0xFF60, 0x1F300 ..= 0x1FAFF, 0x20000 ..= 0x3FFFD:
+	case 0x1100 ..= 0x115F, 0x2E80 ..= 0xA4CF, 0xAC00 ..= 0xD7A3, 0xF900 ..= 0xFAFF, 0xFE30 ..= 0xFE6F, 0xFF00 ..= 0xFF60, 0x1F1E6 ..= 0x1FAFF, 0x20000 ..= 0x3FFFD,
+	     0x231A, 0x231B, 0x23E9 ..= 0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615, 0x2648 ..= 0x2653, 0x267F, 0x2693, 0x26AA, 0x26AB, 0x26BD, 0x26BE, // emoji among the symbols
+	     0x26C4, 0x26C5, 0x26CE, 0x26D4, 0x26EA, 0x26F2, 0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C, 0x274E, 0x2753 ..= 0x2755, 0x2757,
+	     0x2795 ..= 0x2797, 0x27B0, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55, 0x1F004, 0x1F0CF, 0x1F18E, 0x1F191 ..= 0x1F19A:
 		return 2
 	}
 	return 1
@@ -434,7 +543,7 @@ code_text :: proc(s: string, x: f32, col: int, y: f32, color: Color, font := FON
 	col := col
 	for i := 0; i < len(s); {
 		c := s[i]
-		if c < 128 {
+		if c < 128 && (i + 1 == len(s) || s[i + 1] < 128) {
 			if c == '\t' {
 				col += TAB_CELLS - col%TAB_CELLS
 				i += 1
@@ -462,11 +571,10 @@ code_text :: proc(s: string, x: f32, col: int, y: f32, color: Color, font := FON
 			i += 1
 			continue
 		}
-		r, n := utf8.decode_rune_in_string(s[i:])
-		g := rune_glyph(font, r)
-		slot := glyph_slot(g.font, g.glyph)
-		put_slot(slot, ox + f32(col)*cell + slot.ox, base + slot.oy, color)
-		col += rune_cells(r)
+		n, cells := next_char(s[i:])
+		if c == '\t' do cells = TAB_CELLS - col%TAB_CELLS
+		else do draw_char(font, s[i:i + n], ox + f32(col)*cell, base, color, f32(cells)*cell)
+		col += cells
 		i += n
 	}
 	return col
@@ -477,23 +585,19 @@ icon :: proc(name: string, r: Rect, color: Color, size: f32 = 14) {
 	key := Icon_Key{name, size}
 	slot, ok := gfx.icons[key]
 	if !ok {
-		if gfx.scratch_rgba == nil {
-			gfx.scratch_rgba = CG.BitmapContextCreate(nil, 128, 128, 8, 128*4, CG.ColorSpaceCreateDeviceRGB(), transmute(CG.BitmapInfo)u32(1)) // premultiplied last
-			gfx.scratch_rgba_px = ([^]u8)(CG.BitmapContextGetData(gfx.scratch_rgba))
-		}
 		img := NS.Image.imageWithSystemSymbolName(NS.String.alloc()->initWithOdinString(name), nil)
 		if img != nil {
 			img = img->imageWithSymbolConfiguration(NS.ImageSymbolConfiguration.configurationWithPointSize_weight(CG.Float(size*gfx.scale), 0))
 			sz := img->size()
 			w := min(int(math.ceil(f32(sz.width))), 128)
 			h := min(int(math.ceil(f32(sz.height))), 128)
-			slice.zero(gfx.scratch_rgba_px[:128*128*4])
+			px := scratch_rgba()
 			box := NS.Rect{{0, 0}, {CG.Float(w), CG.Float(h)}}
 			cg := img->CGImageForProposedRect(&box, nil, nil)
 			CG.ContextDrawImage(gfx.scratch_rgba, {{0, 0}, {CG.Float(w), CG.Float(h)}}, cg)
 			alpha: [128*128]u8
 			for y in 0 ..< h do for x in 0 ..< w {
-				alpha[y*w + x] = gfx.scratch_rgba_px[((128 - h + y)*128 + x)*4 + 3]
+				alpha[y*w + x] = px[((128 - h + y)*128 + x)*4 + 3]
 			}
 			slot, ok = atlas_put(&alpha[0], w, w, h)
 			if !ok do return
@@ -549,6 +653,18 @@ gfx_draw :: proc(px: [^]u32, stride, width, height: int) {
 			continue
 		}
 
+		if q.uv.z != 0 && q.radius > 0 { // a glyph in color, its pixels are multiplied with their alpha
+			for y in y0 ..< y1 {
+				dst := px[y*stride + x0:][:n]
+				src := ([^]u32)(&gfx.atlas[(int(q.uv.y) + y - y0)*ATLAS_SIZE + int(q.uv.x)])
+				for &p, i in dst {
+					s := intrinsics.unaligned_load(&src[i])
+					if s >> 24 != 0 do p = s + blend(p, 0, s >> 24)
+				}
+			}
+			continue
+		}
+
 		if q.uv.x | q.uv.y != 0 && q.radius >= 0 { // an outline or a shadow. The middle is left alone, so its cost is that of the edge
 			half := [2]f32{q.rect.z, q.rect.w}*0.5
 			line, blur := f32(q.uv.x), f32(q.uv.y)
@@ -565,7 +681,7 @@ gfx_draw :: proc(px: [^]u32, stride, width, height: int) {
 					cover: f32
 					if blur > 0 {
 						t := clamp(depth/blur, 0, 1)
-						cover = t*t
+						cover = t*t*(3 - 2*t)
 					} else do cover = clamp(depth + 0.5, 0, 1) - clamp(depth + 0.5 - line, 0, 1)
 					if cover > 0 do row[i] = blend(row[i], color, u32(cover*f32(alpha) + 0.5))
 				}

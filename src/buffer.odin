@@ -234,19 +234,22 @@ line_string :: proc(b: ^Buffer, line: int) -> string {
 
 col_of :: proc(s: string, byte_index: int) -> int {
 	col := 0
-	for r, i in s {
-		if i >= byte_index do break
-		col += r == '\t' ? TAB_CELLS - col%TAB_CELLS : rune_cells(r)
+	for i := 0; i < min(byte_index, len(s)); {
+		n, cells := next_char(s[i:])
+		col += s[i] == '\t' ? TAB_CELLS - col%TAB_CELLS : cells
+		i += n
 	}
 	return col
 }
 
 byte_at_col :: proc(s: string, col: f32) -> int { // nearest boundary
 	c := 0
-	for r, i in s {
-		w := r == '\t' ? TAB_CELLS - c%TAB_CELLS : rune_cells(r)
+	for i := 0; i < len(s); {
+		n, w := next_char(s[i:])
+		if s[i] == '\t' do w = TAB_CELLS - c%TAB_CELLS
 		if f32(c) + f32(w)*0.5 > col do return i
 		c += w
+		i += n
 	}
 	return len(s)
 }
@@ -404,13 +407,18 @@ buffer_insert :: proc(b: ^Buffer, s: string) {
 
 prev_pos :: proc(b: ^Buffer, p: int) -> int {
 	if p == 0 do return 0
-	_, n := utf8.decode_last_rune(b.text[:p])
-	return p - n
+	from := p - 1 // back to where a character starts for sure, then forward
+	for from > 0 && p - from < 100 && b.text[from] >= 128 do from -= 1
+	for {
+		n, _ := next_char(string(b.text[from:]))
+		if from + n >= p do return from
+		from += n
+	}
 }
 
 next_pos :: proc(b: ^Buffer, p: int) -> int {
 	if p >= len(b.text) do return len(b.text)
-	_, n := utf8.decode_rune(b.text[p:])
+	n, _ := next_char(string(b.text[p:]))
 	return p + n
 }
 

@@ -16,6 +16,23 @@ expect one\ntwo\nthree\n日本
 key cmd+z 3
 expect one\ntwo\nthree\n
 
+# what looks like one character is one: joined emoji, flags, accents
+sh printf 'a👨‍👩‍👧🇮🇹👍🏽❤️e\xcc\x81z' > emoji.txt
+open emoji.txt
+key cmd+down
+key left 3
+key backspace
+expect a👨‍👩‍👧🇮🇹❤️éz
+key backspace
+expect a👨‍👩‍👧❤️éz
+key backspace
+expect a❤️éz
+key right 2
+key shift+left
+expect-sel é
+key cmd+w
+open t.txt
+
 # selection, copy, cut, paste
 key cmd+up
 key alt+shift+right

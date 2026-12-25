@@ -224,7 +224,7 @@ test_run :: proc(script: string) {
 		case "expect-cursor":
 			b := active_buffer()
 			check(n, "cursor", fmt.tprintf("%d tabs, byte %d", len(app.tabs), b.cursor), rest, &failed)
-		case "stage": git_op(app.git, "Stage", {"add", "-A", "--", rest})
+		case "stage": stage(app.git, {path = rest}, true)
 		case "unstage": git_op(app.git, "Unstage", {"reset", "-q", "--", rest})
 		case "changes": // open the diff of a changed file
 			for c in app.git.status.changes do if c.path == rest do open_change(c, c.y == ' ')

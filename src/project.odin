@@ -178,6 +178,7 @@ job_run :: proc(j: ^Job) {
 				j.ok = false
 				j.message = strings.trim_space(string(out))
 				if j.message == "" do j.message = strings.concatenate({strings.join(op[:min(2, len(op))], " "), " failed"})
+				if j.what == "Commit" && len(j.ops) == 2 do run(j.repo, {"git", "reset", "-q"}, true, env) // nothing was staged before
 				break
 			}
 		}
@@ -510,7 +511,7 @@ find_all :: proc(text: []u8, needle: string, match_case: bool, hits: ^[dynamic]H
 		if at - start > 40 do start = at - 30
 		for start < at && text[start] & 0xC0 == 0x80 do start += 1
 		append(hits, Hit{line = line, col = at - line_start, len = len(needle), text = string(text[start:max(end, at + len(needle))]), at = at - start})
-		if len(hits) >= 1000 do return
+		if len(hits) >= MAX_HITS do return // hit_count then says there may be more
 	}
 }
 
@@ -688,7 +689,7 @@ replace_in_files :: proc(only: ^File_Hits = nil, hit: ^Hit = nil) {
 	if failed == 1 do msg = fmt.tprintf("%s. Could not change %s", msg, failed_name)
 	if failed > 1 do msg = fmt.tprintf("%s. Could not change %d files, such as %s", msg, failed, failed_name)
 	if count == 0 && failed == 0 do msg = "The files have changed, searching again"
-	notify(msg)
+	notify(msg, bad = failed > 0)
 	app.disk_files = true
 	refresh_git(len(j.names) > 0 ? nil : repo_of(j.repo), log = false)
 	start_search(j)
@@ -714,6 +715,7 @@ job_finished :: proc(j: ^Job) {
 			return
 		}
 		r.running = false
+		r.failed = !j.ok
 		if !j.ok {
 			job_free(j)
 			return
@@ -741,7 +743,11 @@ job_finished :: proc(j: ^Job) {
 	case .Op:
 		delete(app.op_running)
 		app.op_running = ""
-		if !j.ok && j.what != "Fetch" do notify(r == app.git ? j.message : fmt.tprintf("%s: %s", r != nil ? r.name : base_name(j.repo), j.message))
+		if j.ok && app.notice_bad do app.notice_until = time.tick_now()
+		if !j.ok && !(j.what == "Fetch" && len(j.ops[0]) == 3) { // the one nobody asked for is quiet
+			where_ := app.multi ? fmt.tprintf(" in %s", r != nil ? r.name : base_name(j.repo)) : ""
+			notify(fmt.tprintf("%s failed%s\n%s", j.what, where_, j.message), bad = true)
+		}
 		if j.ok && j.what == "Commit" && r != nil {
 			if r == app.git do set_field(&app.commit, "")
 			delete(r.draft)
@@ -818,6 +824,7 @@ Repo :: struct {
 	stale, stale_log, running, log_running: bool,
 	log_limit:    int,
 	folded:       bool, // in the list of changes
+	failed:       bool, // the last git status
 	draft:        string, // commit message, while another repository is current
 	used:         int, // higher is more recent, 0 is never
 	last_fetch:   time.Tick,
@@ -964,6 +971,7 @@ follow_tab :: proc() {
 		if tab != nil {
 			t := app.tabs[app.active]
 			if r := repo_of(t.buf != nil ? t.buf.path : t.diff.path); r != nil do set_repo(r)
+			if t.buf != nil do tree_reveal(t.buf.path)
 		}
 	}
 	if app.git == &no_repo && len(app.repos) > 0 do set_repo(app.repos[0])
@@ -1088,7 +1096,7 @@ folder_session :: proc() -> string {
 
 session_save :: proc() {
 	sb := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&sb, "root %s\nwidth %d\nzoom %f\nhidden %v\nview %d\ngit_split %f\ndiff_split %f\n", app.root, int(app.side_w), gfx.code_size, app.side_hidden, int(app.view), app.git_split, app.diff_split)
+	fmt.sbprintf(&sb, "root %s\nwidth %d\nzoom %f\nhidden %v\nview %d\ngit_split %f\ndiff_split %f\n", app.root, int(app.side_w), app.zoom*15, app.side_hidden, int(app.view), app.git_split, app.diff_split)
 	for t, i in app.tabs do if t.buf != nil && t.buf.path != "" {
 		fmt.sbprintf(&sb, "tab %d %d %d %s\n", i == app.active ? 1 : 0, t.buf.cursor, int(t.buf.scroll.y), t.buf.path)
 	}
@@ -1113,7 +1121,7 @@ session_load :: proc() {
 		case "width": app.side_w = clamp(f32(parse_uint(value)), 170, 900)
 		case "zoom":
 			z, _ := strconv.parse_f32(value)
-			if z >= 8 && z <= 40 do app.saved_zoom = z
+			if z >= 8 && z <= 40 do app.zoom = z/15 // the size of the code
 		case "git_split", "diff_split":
 			f, _ := strconv.parse_f32(value)
 			(line[:at] == "git_split" ? &app.git_split : &app.diff_split)^ = f > 0 && f < 1 ? f : 0

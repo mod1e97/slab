@@ -3,6 +3,7 @@ package slab
 // Application state, commands and keyboard shortcuts.
 
 import "core:fmt"
+import "core:math"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -21,7 +22,7 @@ Tab :: struct {
 	preview: bool, // replaced by the next file opened with a single click
 }
 View :: enum {Files, Search, Git}
-Focus :: enum {Editor, Find, Replace, Search, Search_With, Commit, Palette}
+Focus :: enum {Editor, Find, Replace, Search, Search_With, Commit, Palette, List, Control} // the rows of the sidebar, or the button app.control
 Palette :: enum {None, Files, Branches, Repos, New_File, New_Folder, Rename}
 Pal_Item :: struct {
 	label: string,
@@ -52,7 +53,11 @@ app: struct {
 	diff_split:   f32, // share of a diff for the old side; 0 is half
 	focus:        Focus,
 	caret:        Rect, // of the focused text, for input methods
-	saved_zoom:   f32,
+	control:      u32, // focused button, see control in ui.odin
+	row:          [View]int, // keyboard cursor in the lists of the sidebar
+	row_reveal:   bool,
+	rows:         int, // how many the current view has
+	zoom:         f32,
 
 	find, replace, search, search_with, commit, pal: Buffer, // text fields
 	find_open:    bool,
@@ -63,6 +68,7 @@ app: struct {
 	pal_sel:      int,
 	pal_scroll:   f32,
 	pal_dirty:    bool,
+	pal_back:     Focus, // what had the keyboard before
 
 	expanded:     map[string]bool,
 	tree:         [dynamic]Tree_Row,
@@ -91,7 +97,8 @@ app: struct {
 	ask:          Ask,
 	target:       string, // path the menu or question is about
 	notice:       string,
-	notice_until: time.Tick,
+	notice_until: time.Tick, // zero stays until it is closed
+	notice_bad:   bool, // something failed
 }
 
 test_clipboard: string
@@ -117,7 +124,7 @@ app_init :: proc(target: string) {
 	}
 	if path != "" && os.is_dir(path) do set_root(path)
 	if file != "" do open_file(file)
-	gfx.code_size = app.saved_zoom == 0 ? 15 : app.saved_zoom
+	if app.zoom == 0 do app.zoom = 1
 }
 
 real_path :: proc(path: string) -> string {
@@ -183,7 +190,8 @@ open_file :: proc(path: string, preview := false) -> ^Buffer {
 	}
 	b := buffer_open(path)
 	if b == nil {
-		notify(fmt.tprintf("Could not open %s", path))
+		rel := under(path, app.root) ? path[len(app.root) + 1:] : path
+		notify(fmt.tprintf(os.exists(path) ? "Could not open %s, it cannot be read" : "Could not open %s, it no longer exists", rel), bad = true)
 		return nil
 	}
 	add_tab({buf = b, preview = preview})
@@ -281,11 +289,12 @@ go_to :: proc(b: ^Buffer, line, col, length: int) {
 	b.reveal = true
 }
 
-notify :: proc(s: string) {
+notify :: proc(s: string, bad := false) {
 	delete(app.notice)
 	app.notice = strings.clone(s)
-	app.notice_until = time.tick_add(time.tick_now(), 8 * time.Second)
-	wake_in(8 * time.Second)
+	app.notice_bad = bad
+	app.notice_until = {}
+	if !bad do app.notice_until = time.tick_add(time.tick_now(), 8 * time.Second)
 	win.redraw = true
 }
 
@@ -343,7 +352,7 @@ app_tick :: proc() {
 			delete(app.notice)
 			app.notice = ""
 			win.redraw = true
-		} else do wake_in(time.tick_diff(now, app.notice_until))
+		} else if app.notice_until != {} do wake_in(time.tick_diff(now, app.notice_until))
 	}
 
 	// blame the line the cursor rests on
@@ -415,7 +424,7 @@ ask_trash :: proc(path: string) {
 	win.redraw = true
 	if !confirm(fmt.tprintf("Move “%s” to the Trash?", base_name(path)), "You can restore it from the Trash.", "Move to Trash") do return
 	if !move_to_trash(path) {
-		notify(fmt.tprintf("Could not move %s to the Trash", base_name(path)))
+		notify(fmt.tprintf("Could not move %s to the Trash", base_name(path)), bad = true)
 		return
 	}
 	for i := len(app.tabs) - 1; i >= 0; i -= 1 {
@@ -452,7 +461,7 @@ ask_discard :: proc(all: bool, path: string) {
 	if app.multi do detail = fmt.tprintf("In %s. %s", app.git.name, detail)
 	if !confirm(title, detail, "Discard") || git_busy() do return
 	save_all()
-	for t in trash do if !move_to_trash(t) do notify(fmt.tprintf("Could not move %s to the Trash", base_name(t)))
+	for t in trash do if !move_to_trash(t) do notify(fmt.tprintf("Could not move %s to the Trash", base_name(t)), bad = true)
 	if len(restore) > 3 do git_op(app.git, "Discard", restore[:])
 	disk_changed(app.git.path)
 }
@@ -512,7 +521,7 @@ app_shutdown :: proc() -> bool {
 		if b.conflict do buffer_save(b, force = true)
 	}
 	if app.root != "" do session_save()
-	_ = os.write_entire_file(session_path("size"), transmute([]u8)fmt.tprintf("%d %d", int(gfx.size.x), int(gfx.size.y)))
+	_ = os.write_entire_file(session_path("size"), transmute([]u8)fmt.tprintf("%d %d", int(f32(gfx.px.x)/gfx.backing), int(f32(gfx.px.y)/gfx.backing)))
 	return true
 }
 
@@ -529,6 +538,7 @@ load_files :: proc(all := false) {
 }
 
 open_palette :: proc(mode: Palette, path := "", initial := "") {
+	if app.pal_mode == .None do app.pal_back = app.focus
 	app.pal_mode = mode
 	app.focus = .Palette
 	app.pal_sel, app.pal_scroll = 0, 0
@@ -550,7 +560,7 @@ open_palette :: proc(mode: Palette, path := "", initial := "") {
 
 close_palette :: proc() {
 	app.pal_mode = .None
-	app.focus = .Editor
+	app.focus = app.pal_back
 }
 
 // Subsequence match. Higher is better, -1 is no match. needle is lowercase.
@@ -600,8 +610,10 @@ palette_update :: proc() {
 			append(&app.pal_items, Pal_Item{label = p, score = 2000})
 		}
 	}
+	tabs := len(app.pal_items)
 	for f in list.files {
 		score := needle == "" ? 0 : fuzzy(needle, f)
+		if tabs > 0 do for t in app.pal_items[:tabs] do if t.label == f do score = -1
 		if score >= 0 do append(&app.pal_items, Pal_Item{label = f, score = score})
 	}
 	if app.multi && needle != "" && len(app.pal_items) == 0 { // not here, so look in the other repositories
@@ -653,7 +665,7 @@ palette_accept :: proc() {
 		if to == path do return
 		// A case-only rename finds the file itself, which is fine.
 		if os.exists(to) && !(mode == .Rename && strings.equal_fold(to, path)) {
-			notify(fmt.tprintf("%s already exists", s))
+			notify(fmt.tprintf("%s already exists", s), bad = true)
 			return
 		}
 		os.make_directory_all(dir_name(to))
@@ -661,14 +673,14 @@ palette_accept :: proc() {
 		case .New_Folder: os.make_directory_all(to)
 		case .New_File:
 			if os.write_entire_file(to, []u8{}) != nil {
-				notify(fmt.tprintf("Could not create %s", s))
+				notify(fmt.tprintf("Could not create %s", s), bad = true)
 				return
 			}
 			open_file(to)
 		case .Rename:
 			save_all()
 			if os.rename(path, to) != nil {
-				notify(fmt.tprintf("Could not rename %s", base_name(path)))
+				notify(fmt.tprintf("Could not rename %s", base_name(path)), bad = true)
 				return
 			}
 			under := strings.concatenate({path, "/"}, context.temp_allocator)
@@ -765,6 +777,11 @@ commit_now :: proc() {
 		app.focus = .Commit
 		return
 	}
+	for t in app.tabs do if t.buf != nil && t.buf.conflict && repo_of(t.buf.path) == app.git {
+		open_file(strings.clone(t.buf.path, context.temp_allocator))
+		notify(fmt.tprintf("%s changed on disk. Choose which version to keep, then commit", base_name(t.buf.path)), bad = true)
+		return
+	}
 	save_all()
 	staged := false
 	for c in app.git.status.changes {
@@ -797,6 +814,7 @@ focused :: proc() -> ^Buffer {
 	case .Search_With: return &app.search_with
 	case .Commit: return &app.commit
 	case .Palette: return &app.pal
+	case .List, .Control: return nil
 	}
 	return active_buffer()
 }
@@ -834,13 +852,9 @@ show_view :: proc(v: View) {
 	app.side_hidden = false
 }
 
-zoom :: proc(size: f32) {
-	size := clamp(size, 8, 40)
-	for t in app.tabs { // keep the same line on top
-		if t.buf != nil do t.buf.scroll *= size/gfx.code_size
-		if t.diff != nil do t.diff.scroll *= size/gfx.code_size
-	}
-	gfx_set_fonts(gfx.scale, size)
+zoom :: proc(to: f32) {
+	app.zoom = clamp(math.round(to*15), 9, 45)/15 // a step is one point of the code
+	gfx_fit(f32(gfx.px.x)/gfx.backing, f32(gfx.px.y)/gfx.backing, gfx.backing)
 }
 
 handle_key :: proc(k: Key) -> bool {
@@ -932,9 +946,9 @@ handle_key :: proc(k: Key) -> bool {
 		app.focus = len(app.search.text) == 0 ? .Search : .Search_With
 		return true
 	case 'g': find_step(shift ? -1 : 1); return true
-	case '=', '+': zoom(gfx.code_size + 1); return true
-	case '-': zoom(gfx.code_size - 1); return true
-	case '0': zoom(15); return true
+	case '=', '+': zoom(app.zoom + 1.0/15); return true
+	case '-': zoom(app.zoom - 1.0/15); return true
+	case '0': zoom(1); return true
 	case '1' ..= '9':
 		i := int(k.r - '1')
 		if k.r == '9' do i = len(app.tabs) - 1

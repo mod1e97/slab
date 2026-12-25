@@ -100,11 +100,15 @@ frame_build :: proc() {
 	}
 }
 
+screen_rect :: proc "contextless" (r: Rect) -> CG.Rect {
+	k := gfx.scale/gfx.backing
+	return win.window->convertRectToScreen({{CG.Float(r.x*k), CG.Float((gfx.size.y - r.y - r.h)*k)}, {CG.Float(r.w*k), CG.Float(r.h*k)}})
+}
+
 fit_window :: proc() {
 	b := win.view->bounds()
 	scale := f32(win.window->backingScaleFactor())
-	gfx.size = {f32(b.size.width), f32(b.size.height)}
-	if scale != gfx.scale do gfx_set_fonts(scale, gfx.code_size)
+	gfx_fit(f32(b.size.width), f32(b.size.height), scale)
 	gfx.layer->setContentsScale(CG.Float(scale))
 }
 
@@ -119,7 +123,8 @@ mods_from :: proc(f: NS.EventModifierFlags) -> (m: Mods) {
 handle_event :: proc(ev: ^NS.Event) {
 	mouse_pos :: proc(ev: ^NS.Event) -> [2]f32 {
 		p := ev->locationInWindow()
-		return {f32(p.x), gfx.size.y - f32(p.y)}
+		k := gfx.backing/gfx.scale
+		return {f32(p.x)*k, gfx.size.y - f32(p.y)*k}
 	}
 	input.mods = mods_from(ev->modifierFlags())
 	mine := ev->window() == win.window
@@ -197,7 +202,8 @@ popup_menu :: proc(items: []string) -> int { // index or -1
 		item->release()
 	}
 	win.menu_pick = -1
-	menu->popUpMenuPositioningItem(nil, {CG.Float(input.mouse.x), CG.Float(gfx.size.y - input.mouse.y)}, win.view)
+	k := gfx.scale/gfx.backing
+	menu->popUpMenuPositioningItem(nil, {CG.Float(input.mouse.x*k), CG.Float((gfx.size.y - input.mouse.y)*k)}, win.view)
 	input.down = false
 	return win.menu_pick
 }
@@ -355,7 +361,7 @@ make_view_class :: proc() -> ObjC.Class {
 	add(cls, "firstRectForCharacterRange:actualRange:", rawptr(proc "c" (self: id, cmd: SEL, r: NS._NSRange, a: rawptr) -> CG.Rect {
 		context = win.ctx
 		c := app.caret // where the candidate window goes
-		return win.window->convertRectToScreen({{CG.Float(c.x), CG.Float(gfx.size.y - c.y - c.h)}, {CG.Float(c.w), CG.Float(c.h)}})
+		return screen_rect(c)
 	}), "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}")
 	ObjC.class_addProtocol(cls, ObjC.objc_getProtocol("NSTextInputClient"))
 	ObjC.objc_registerClassPair(cls)
@@ -483,12 +489,13 @@ main :: proc() {
 			style := NS.UserDefaults.standardUserDefaults()->stringForKey(NS.AT("AppleInterfaceStyle"))
 			theme = style != nil && style->odinString() == "Dark" ? &DARK : &LIGHT
 			app_init((^string)(target)^)
+			size: [2]f32
 			if s, err := os.read_entire_file(session_path("size"), context.temp_allocator); err == nil {
 				w, _, h := strings.partition(string(s), " ")
-				gfx.size = {f32(parse_uint(w)), f32(parse_uint(h))}
+				size = {f32(parse_uint(w)), f32(parse_uint(h))}
 			}
-			if gfx.size.x < 100 || gfx.size.y < 100 do gfx.size = {1440, 900}
-			gfx_set_fonts(2, gfx.code_size)
+			if size.x < 100 || size.y < 100 do size = {1440, 900}
+			gfx_fit(size.x, size.y, 2)
 			frame_build()
 			if s := gfx_surface(); s != nil do gfx_draw_surface(s)
 			free_all(context.temp_allocator)
@@ -523,7 +530,7 @@ main :: proc() {
 		win.window->makeKeyAndOrderFront(nil)
 		if t0 := os.get_env("SLAB_T0", context.temp_allocator); t0 != "" { // ./bench.sh
 			intrinsics.objc_send(nil, CA_Transaction, "flush")
-			fmt.eprintfln("%.1f %d %d", f64(time.to_unix_nanoseconds(time.now()) - i64(parse_uint(t0))) / 1e6, int(gfx.size.x), int(gfx.size.y))
+			fmt.eprintfln("%.1f %d %d", f64(time.to_unix_nanoseconds(time.now()) - i64(parse_uint(t0))) / 1e6, int(f32(gfx.px.x)/gfx.backing), int(f32(gfx.px.y)/gfx.backing))
 		}
 		make_menu()
 		win.app->finishLaunching()

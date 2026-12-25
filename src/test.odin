@@ -18,8 +18,7 @@ test_confirm: bool // the answer to every question
 test_run :: proc(script: string) {
 	data, err := os.read_entire_file(script, context.allocator)
 	if err != nil do fatal("cannot read the script")
-	gfx.size = {1440, 900}
-	gfx_set_fonts(2, gfx.code_size)
+	gfx_fit(1440, 900, 2)
 	failed := 0
 
 	settle :: proc() { // run background jobs to completion
@@ -54,7 +53,7 @@ test_run :: proc(script: string) {
 		switch cmd {
 		case "size":
 			f := strings.fields(rest)
-			gfx.size = {f32(parse_uint(f[0])), f32(parse_uint(f[1]))}
+			gfx_fit(f32(parse_uint(f[0])), f32(parse_uint(f[1])), 2)
 		case "open": open_path(strings.has_prefix(rest, "/") ? rest : strings.concatenate({app.root, "/", rest}))
 		case "type":
 			for r in unescape(rest) {
@@ -203,7 +202,7 @@ test_run :: proc(script: string) {
 			t := time.tick_now()
 			for _ in 0 ..< 200 do frame_build()
 			build := time.duration_milliseconds(time.tick_since(t))/200
-			w, h := int(gfx.size.x*gfx.scale), int(gfx.size.y*gfx.scale)
+			w, h := gfx.px.x, gfx.px.y
 			px := make([]u32, w*h)
 			t = time.tick_now()
 			for _ in 0 ..< 100 do gfx_draw(raw_data(px), w, w, h)
@@ -224,7 +223,7 @@ test_run :: proc(script: string) {
 
 screenshot :: proc(path: string) {
 	NS.scoped_autoreleasepool()
-	w, h := int(gfx.size.x*gfx.scale), int(gfx.size.y*gfx.scale)
+	w, h := gfx.px.x, gfx.px.y
 	px := make([]u32, w*h)
 	defer delete(px)
 	gfx_draw(raw_data(px), w, w, h)

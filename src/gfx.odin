@@ -71,13 +71,14 @@ gfx: struct {
 	quads:         [MAX_QUADS]Quad,
 	quad_count:    int,
 	clip:          Rect,
-	scale:         f32,
-	size:          [2]f32, // points
+	backing:       f32,    // pixels per point of the screen
+	scale:         f32,    // pixels per unit: with the zoom. Everything is laid out in units
+	size:          [2]f32, // units
+	px:            [2]int,
 	fonts:         [dynamic]CT.FontRef, // indexed by Font_Id, fallbacks appended
 	base:          [5]Font,
-	code_size:     f32,
-	cell:          f32, // code cell width in points
-	line_h:        f32, // code line height in points
+	cell:          f32, // code cell width in units
+	line_h:        f32, // code line height in units
 	glyphs:        map[Glyph_Key]Glyph_Slot,
 	runes:         map[u64]Rune_Glyph,
 	ligatures:     map[[8]u8][8]CG.Glyph,
@@ -110,14 +111,22 @@ gfx_init :: proc(layer: ^CA.Layer) {
 }
 
 // Called at startup, on zoom, and when the window moves to a display with another scale.
-gfx_set_fonts :: proc(scale, code_size: f32) {
+// Lays out a window of w x h points. The zoom applies as far as the interface still fits.
+gfx_fit :: proc(w, h, backing: f32) {
+	scale := backing*clamp(min(app.zoom, w/420, h/280), 0.6, 3)
+	if scale != gfx.scale do gfx_set_fonts(scale)
+	gfx.backing = backing
+	gfx.px = {int(math.round(w*backing)), int(math.round(h*backing))}
+	gfx.size = {f32(gfx.px.x), f32(gfx.px.y)}/scale
+}
+
+gfx_set_fonts :: proc(scale: f32) {
 	for f in gfx.fonts do CF.Release(CF.TypeRef(f))
 	clear(&gfx.fonts)
 	clear(&gfx.runes)
 	clear(&gfx.ligatures)
 	atlas_reset()
 	gfx.scale = scale
-	gfx.code_size = code_size
 
 	make_font :: proc(ct: CT.FontRef, slot: int) {
 		append(&gfx.fonts, ct)
@@ -142,7 +151,7 @@ gfx_set_fonts :: proc(scale, code_size: f32) {
 		return CT.FontCreateWithName(other, size, nil)
 	}
 	s := CG.Float(scale)
-	make_font(code_font("JetBrainsMono-Regular", "Menlo-Regular", CG.Float(code_size) * s), 0)
+	make_font(code_font("JetBrainsMono-Regular", "Menlo-Regular", 15 * s), 0)
 	make_font(CT.FontCreateUIFontForLanguage(.System, 13 * s, nil), 1)
 	make_font(CT.FontCreateUIFontForLanguage(.EmphasizedSystem, 13 * s, nil), 2)
 	make_font(CT.FontCreateUIFontForLanguage(.System, 11.5 * s, nil), 3)
@@ -514,7 +523,7 @@ gfx_draw :: proc(px: [^]u32, stride, width, height: int) {
 
 // The surface to draw next, or nil.
 gfx_surface :: proc() -> rawptr {
-	w, h := int(gfx.size.x*gfx.scale), int(gfx.size.y*gfx.scale)
+	w, h := gfx.px.x, gfx.px.y
 	if w <= 0 || h <= 0 do return nil
 	if gfx.surface_size != {w, h} {
 		gfx.surface_size = {w, h}

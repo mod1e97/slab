@@ -231,6 +231,7 @@ confirm :: proc(title, detail, action: string, lost := false) -> bool {
 	}
 	a->addButtonWithTitle(NS.AT("Cancel"))
 	input.down = false
+	defer win.window->makeKeyWindow() // AppKit leaves none, and the menu without its keys
 	return a->runModal() == 1000
 }
 
@@ -261,6 +262,7 @@ choose_folder :: proc() -> string {
 	p := NS.OpenPanel.openPanel()
 	p->setCanChooseDirectories(true)
 	p->setCanChooseFiles(true)
+	defer win.window->makeKeyWindow()
 	if p->runModal() != 1 do return ""
 	return strings.clone(p->URL()->path()->odinString(), context.temp_allocator)
 }
@@ -276,10 +278,17 @@ move_to_trash :: proc(path: string) -> bool {
 id :: NS.id
 SEL :: ObjC.SEL
 
+// What AppKit calls by itself (a new appearance, the emoji picker, VoiceOver in a menu) comes without an event, and
+// the loop goes on sleeping.
+redraw :: proc() {
+	win.redraw = true
+	wake_main()
+}
+
 theme_follow :: proc() { // as the system has it now
 	dark := strings.contains(win.window->effectiveAppearance()->name()->odinString(), "Dark")
 	theme_set(dark, bool(NS.Workspace.sharedWorkspace()->accessibilityDisplayShouldIncreaseContrast()))
-	win.redraw = true
+	redraw()
 }
 
 make_view_class :: proc() -> ObjC.Class {
@@ -299,7 +308,7 @@ make_view_class :: proc() -> ObjC.Class {
 		fit_window()
 		live := bool(win.view->inLiveResize())
 		if !live {
-			win.redraw = true
+			redraw()
 			return
 		}
 		frame_build()
@@ -309,7 +318,7 @@ make_view_class :: proc() -> ObjC.Class {
 		context = win.ctx
 		if win.view == nil do return
 		fit_window()
-		win.redraw = true
+		redraw()
 	}), "v@:")
 	add(cls, "viewDidChangeEffectiveAppearance", rawptr(proc "c" (self: id, cmd: SEL) {
 		context = win.ctx
@@ -323,12 +332,12 @@ make_view_class :: proc() -> ObjC.Class {
 	menu_key :: proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) {
 		context = win.ctx
 		handle_key(menu_keys[item->tag()])
-		win.redraw = true
+		redraw()
 	}
 	add(cls, "menuCommand:", rawptr(proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) {
 		context = win.ctx
 		command(Command(item->tag()))
-		win.redraw = true
+		redraw()
 	}), "v@:@")
 	for name in ([]cstring{"menuKey:", "undo:", "redo:", "cut:", "copy:", "paste:", "selectAll:"}) do add(cls, name, rawptr(menu_key), "v@:@")
 	add(cls, "validateMenuItem:", rawptr(proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) -> bool {
@@ -340,10 +349,10 @@ make_view_class :: proc() -> ObjC.Class {
 			if st := app.git.status; st != nil && st.joining != .No {
 				merge := st.joining == .Merge
 				if c == .Commit do item->setTitle(slice.any_of_proc(st.changes[:], is_conflict) ? NS.AT("Resolve Conflicts") : merge ? NS.AT("Finish Merge") : NS.AT("Continue Rebase"))
-				if c == .Abort do item->setTitle(merge ? NS.AT("Abort Merge…") : NS.AT("Abort Rebase…"))
+				if c == .Abort do item->setTitle(merge ? nsstr("Abort Merge…") : nsstr("Abort Rebase…"))
 			} else {
 				if c == .Commit do item->setTitle(NS.AT("Commit"))
-				if c == .Abort do item->setTitle(NS.AT("Abort Merge or Rebase…"))
+				if c == .Abort do item->setTitle(nsstr("Abort Merge or Rebase…"))
 			}
 			return command(c, run = false)
 		}
@@ -365,6 +374,8 @@ make_view_class :: proc() -> ObjC.Class {
 	// window and app delegate
 	add(cls, "windowShouldClose:", rawptr(proc "c" (self: id, cmd: SEL, sender: id) -> bool {
 		win.quit = true
+		context = win.ctx
+		wake_main()
 		return false
 	}), "c@:@")
 	add(cls, "applicationShouldTerminate:", rawptr(proc "c" (self: id, cmd: SEL, sender: id) -> uint {
@@ -374,12 +385,12 @@ make_view_class :: proc() -> ObjC.Class {
 	add(cls, "applicationDidBecomeActive:", rawptr(proc "c" (self: id, cmd: SEL, n: id) {
 		context = win.ctx
 		on_activate()
-		win.redraw = true
+		redraw()
 	}), "v@:@")
 	add(cls, "application:openFile:", rawptr(proc "c" (self: id, cmd: SEL, app: id, name: ^NS.String) -> bool {
 		context = win.ctx
 		open_path(name->odinString())
-		win.redraw = true
+		redraw()
 		return true
 	}), "c@:@@")
 
@@ -410,12 +421,12 @@ make_view_class :: proc() -> ObjC.Class {
 		context = win.ctx
 		set_marked("")
 		insert_text(string_from_input(s))
-		win.redraw = true
+		redraw()
 	}), "v@:@{_NSRange=QQ}")
 	add(cls, "setMarkedText:selectedRange:replacementRange:", rawptr(proc "c" (self: id, cmd: SEL, s: id, sel, r: NS._NSRange) {
 		context = win.ctx
 		set_marked(string_from_input(s))
-		win.redraw = true
+		redraw()
 	}), "v@:@{_NSRange=QQ}{_NSRange=QQ}")
 	add(cls, "unmarkText", rawptr(proc "c" (self: id, cmd: SEL) {
 		context = win.ctx

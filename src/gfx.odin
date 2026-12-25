@@ -34,7 +34,7 @@ Rect :: struct {x, y, w, h: f32}
 Color :: [4]u8
 Quad :: struct {
 	rect:   [4]f32,
-	uv:     [4]u16,
+	uv:     [4]u16, // of a glyph; a box has only x, the width of its outline, or y, how far its shadow fades
 	color:  Color,
 	radius: f32,
 }
@@ -56,6 +56,8 @@ FONT_UI :: Font_Id(1)
 FONT_UI_BOLD :: Font_Id(2)
 FONT_SMALL :: Font_Id(3)
 FONT_TAG :: Font_Id(4)
+FONT_MONO :: Font_Id(5) // code in lists
+FONT_UI_ITALIC :: Font_Id(6)
 
 Glyph_Key :: struct {font: Font_Id, glyph: CG.Glyph}
 Glyph_Slot :: struct {u, v, w, h: u16, ox, oy: f32}
@@ -76,7 +78,7 @@ gfx: struct {
 	size:          [2]f32, // units
 	px:            [2]int,
 	fonts:         [dynamic]CT.FontRef, // indexed by Font_Id, fallbacks appended
-	base:          [5]Font,
+	base:          [7]Font,
 	cell:          f32, // code cell width in units
 	line_h:        f32, // code line height in units
 	glyphs:        map[Glyph_Key]Glyph_Slot,
@@ -156,6 +158,10 @@ gfx_set_fonts :: proc(scale: f32) {
 	make_font(CT.FontCreateUIFontForLanguage(.EmphasizedSystem, 13 * s, nil), 2)
 	make_font(CT.FontCreateUIFontForLanguage(.System, 11.5 * s, nil), 3)
 	make_font(code_font("JetBrainsMono-Bold", "Menlo-Bold", 10 * s), 4)
+	make_font(code_font("JetBrainsMono-Regular", "Menlo-Regular", 12 * s), 5)
+	ui := gfx.base[1].ct
+	italic := CT.FontCreateCopyWithSymbolicTraits(ui, 0, nil, {.Italic}, {.Italic})
+	make_font(italic != nil ? italic : CT.FontRef(CF.Retain(CF.TypeRef(ui))), 6)
 
 	code := &gfx.base[0]
 	gfx.cell = code.advances['0'] / scale
@@ -279,6 +285,23 @@ fill :: proc(r: Rect, color: Color, radius: f32 = 0) {
 	x1, y1 := math.round((c.x + c.w)*s), math.round((c.y + c.h)*s)
 	whole := abs(c.w - r.w) + abs(c.h - r.h) < 0.01 // a clipped box gets square corners
 	gfx.quads[gfx.quad_count] = {rect = {x0, y0, x1 - x0, y1 - y0}, color = color, radius = whole ? radius*s : 0}
+	gfx.quad_count += 1
+}
+
+outline :: proc(r: Rect, color: Color, radius, width: f32) {
+	if gfx.quad_count == MAX_QUADS do return
+	s := gfx.scale
+	x0, y0, x1, y1 := math.round(r.x*s), math.round(r.y*s), math.round((r.x + r.w)*s), math.round((r.y + r.h)*s)
+	gfx.quads[gfx.quad_count] = {rect = {x0, y0, x1 - x0, y1 - y0}, uv = {u16(max(math.round(width*s), 1)), 0, 0, 0}, color = color, radius = radius*s}
+	gfx.quad_count += 1
+}
+
+// Around r only: what casts it has to be drawn on top.
+shadow :: proc(r: Rect, color: Color) {
+	if gfx.quad_count == MAX_QUADS do return
+	BLUR :: 20
+	s := gfx.scale
+	gfx.quads[gfx.quad_count] = {rect = [4]f32{r.x - BLUR, r.y - BLUR + 6, r.w + 2*BLUR, r.h + 2*BLUR}*s, uv = {0, u16(BLUR*s), 0, 0}, color = color, radius = BLUR*s}
 	gfx.quad_count += 1
 }
 
@@ -496,6 +519,30 @@ gfx_draw :: proc(px: [^]u32, stride, width, height: int) {
 						dst[i] = a == 255 ? color : blend(dst[i], color, a)
 					}
 					i += 1
+				}
+			}
+			continue
+		}
+
+		if q.uv.x | q.uv.y != 0 { // an outline or a shadow. The middle is left alone, so its cost is that of the edge
+			half := [2]f32{q.rect.z, q.rect.w}*0.5
+			line, blur := f32(q.uv.x), f32(q.uv.y)
+			edge := int(q.radius + max(line, blur)) + 1
+			for y in y0 ..< y1 {
+				row := px[y*stride + x0:][:n]
+				from_y := min(y - int(q.rect.y), int(q.rect.y + q.rect.w) - 1 - y)
+				dy := abs(f32(y) + 0.5 - q.rect.y - half.y) - half.y + q.radius
+				for i := 0; i < n; i += 1 {
+					if from_y >= edge && i >= edge - x0 + int(q.rect.x) do i = max(i, int(q.rect.x + q.rect.z) - edge - x0)
+					if i >= n do break
+					dx := abs(f32(x0 + i) + 0.5 - q.rect.x - half.x) - half.x + q.radius
+					depth := q.radius - math.sqrt(max(dx, 0)*max(dx, 0) + max(dy, 0)*max(dy, 0)) - min(max(dx, dy), 0) // from the outside in
+					cover: f32
+					if blur > 0 {
+						t := clamp(depth/blur, 0, 1)
+						cover = t*t
+					} else do cover = clamp(depth + 0.5, 0, 1) - clamp(depth + 0.5 - line, 0, 1)
+					if cover > 0 do row[i] = blend(row[i], color, u32(cover*f32(alpha) + 0.5))
 				}
 			}
 			continue

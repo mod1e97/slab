@@ -23,8 +23,9 @@ for name in ("DARK", "LIGHT"):
     rows = [one[k] for k in ("panel", "hover", "selected")]
     code = [one[k] for k in ("editor", "line", "selection", "match", "selected")] + many["diff"] + many["diff_strong"]
     checks = [(k, [one[k]], rows + [one["editor"], one["line"]], 4.5) for k in ("text", "dim", "added", "modified", "deleted")]
+    checks += [(k, [one[k]], [one["raised"]], 4.5) for k in ("text", "dim", "faint", "accent", "deleted")]
     checks += [
-        ("bright", [one["bright"]], rows + [one[k] for k in ("editor", "field", "selection", "match", "button", "button_hot")], 4.5),
+        ("bright", [one["bright"]], rows + [one[k] for k in ("editor", "field", "selection", "match", "button", "button_hot", "button_down", "raised")], 4.5),
         ("dim on button", [one["dim"]], [one["button"]], 4),  # disabled
         ("faint", [one["faint"]], rows + [one["editor"], one["field"], one["line"]], 4),
         ("faint", [one["faint"]], [one["editor"], one["field"], one["line"], one["panel"]], 4.5),

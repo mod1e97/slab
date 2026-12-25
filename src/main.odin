@@ -65,7 +65,6 @@ win: struct {
 	wake_pending: bool,
 	drag_window: bool, // asked for by a click on the title bar
 	open_dialog: bool,
-	tip:       string,
 }
 
 fatal :: proc(msg: string) -> ! {
@@ -152,6 +151,7 @@ handle_event :: proc(ev: ^NS.Event) {
 	case .LeftMouseDown, .LeftMouseUp, .RightMouseDown, .OtherMouseDown:
 		if !mine do break
 		input.mouse = mouse_pos(ev)
+		app.by_key = false
 		#partial switch ev->type() {
 		case .LeftMouseDown:
 			input.down, input.pressed, input.clicks = true, true, int(ev->clickCount())
@@ -174,6 +174,7 @@ handle_event :: proc(ev: ^NS.Event) {
 	case .MouseMoved, .LeftMouseDragged, .MouseExited:
 		if !mine do break
 		input.mouse = mouse_pos(ev)
+		app.by_key = false
 		win.redraw = true
 	case .ScrollWheel:
 		if !mine do break

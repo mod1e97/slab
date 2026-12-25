@@ -1,0 +1,93 @@
+# everything with the keyboard only
+size 1000 640
+expect-focus nothing
+key shift+cmd+e
+expect-focus Row docs
+key down 2
+expect-focus Row src, modified
+key right
+expect-item Row app.ts, modified
+key right
+expect-focus Row lib
+key left
+expect-focus Row src, modified
+key end
+expect-focus Row tsconfig.json
+# space only looks, return goes there
+key space
+expect-tab tsconfig.json
+expect-focus Row tsconfig.json
+key enter
+expect-focus Text tsconfig.json
+key esc
+
+# Tab goes through everything around the text and comes back to it
+key shift+cmd+f
+type load
+wait
+expect-focus Field Search in files
+key tab
+expect-focus Field Replace with
+key tab
+expect-focus Toggle Match Case
+expect-item Toggle Match Case
+key space
+expect-item Toggle Match Case on
+key space
+wait
+key tab
+expect-focus Button Replace All
+key shift+tab 3
+expect-focus Field Search in files
+key down
+expect-focus Row src/app.ts, 3 results
+key down 2
+key enter
+expect-tab app.ts
+expect-sel load
+expect-focus Text app.ts
+
+# stage and unstage with the buttons on a row; the keyboard stays in the list
+key ctrl+shift+g
+wait
+expect-focus Row Changes, 3
+key down
+expect-focus Row package.json, deleted
+key tab 2
+expect-focus Button Stage package.json
+key enter
+wait
+sh test "$(git diff --cached --name-only)" = package.json
+expect-item Button Commit Staged
+expect-focus Row package.json, deleted
+key esc
+
+# the changes of a diff
+changes src/app.ts
+wait
+key cmd+g
+key shift+cmd+g
+key enter
+expect-focus Text app.ts
+
+# a branch that is not there yet
+key esc
+click 40 625
+wait
+type topic/keys
+wait
+expect-item Row Create branch “topic/keys” on
+key enter
+wait
+sh test "$(git branch --show-current)" = topic/keys
+
+# what failed stays until it is closed
+sh git remote set-url origin /nowhere/x.git
+sh git switch -q main
+wait
+sync
+wait
+expect-item Button Dismiss
+key esc
+wait
+expect-state changes=3 ahead=1 hits=4 notice=

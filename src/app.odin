@@ -29,6 +29,7 @@ Pal_Item :: struct {
 	score: int,
 	all:   bool, // a file of another repository, the label starts with its name
 	repo:  ^Repo,
+	create: bool, // a branch that is not there yet
 }
 Menu :: enum {None, Tree, Tab}
 Ask :: enum {None, Discard, Discard_All, Trash, Replace_All}
@@ -53,7 +54,13 @@ app: struct {
 	diff_split:   f32, // share of a diff for the old side; 0 is half
 	focus:        Focus,
 	caret:        Rect, // of the focused text, for input methods
-	control:      u32, // focused button, see control in ui.odin
+	by_key:       bool, // the last thing used was the keyboard and not the mouse
+	control:      u64, // focused button, see items.odin
+	control_at:   Rect,
+	control_row:  bool, // it is on a row of the sidebar
+	tip:          u64, // the item the mouse rests on, since when, and whether it was clicked
+	tip_from:     time.Tick,
+	tip_done:     bool,
 	row:          [View]int, // keyboard cursor in the lists of the sidebar
 	row_reveal:   bool,
 	rows:         int, // how many the current view has
@@ -99,6 +106,8 @@ app: struct {
 	notice:       string,
 	notice_until: time.Tick, // zero stays until it is closed
 	notice_bad:   bool, // something failed
+	notice_at:    Rect,
+	notice_copied: bool,
 }
 
 test_clipboard: string
@@ -293,6 +302,7 @@ notify :: proc(s: string, bad := false) {
 	delete(app.notice)
 	app.notice = strings.clone(s)
 	app.notice_bad = bad
+	app.notice_copied = false
 	app.notice_until = {}
 	if !bad do app.notice_until = time.tick_add(time.tick_now(), 8 * time.Second)
 	win.redraw = true
@@ -604,6 +614,7 @@ palette_update :: proc() {
 	if list == nil do return
 	needle, _ := strings.remove_all(strings.to_lower(string(app.pal.text[:]), context.temp_allocator), " ", context.temp_allocator)
 	if strings.has_prefix(needle, ":") do return
+	if app.pal_mode == .Branches && app.git.status != nil && needle == "" do append(&app.pal_items, Pal_Item{label = app.git.status.branch, score = 2000})
 	if app.pal_mode == .Files && needle == "" { // open tabs first
 		for t in app.tabs do if t.buf != nil && under(t.buf.path, base_dir()) {
 			p := t.buf.path[len(base_dir()) + 1:]
@@ -625,6 +636,11 @@ palette_update :: proc() {
 	}
 	if needle != "" do slice.stable_sort_by(app.pal_items[:], proc(a, b: Pal_Item) -> bool {return a.score > b.score})
 	if len(app.pal_items) > 200 do resize(&app.pal_items, 200)
+	if name := strings.trim_space(string(app.pal.text[:])); app.pal_mode == .Branches && name != "" {
+		taken := false
+		for f in list.files do if f == name do taken = true
+		if !taken do append(&app.pal_items, Pal_Item{label = strings.clone(name, virtual.arena_allocator(&list.arena)), create = true})
+	}
 	app.pal_sel = clamp(app.pal_sel, 0, max(len(app.pal_items) - 1, 0))
 }
 
@@ -638,7 +654,7 @@ palette_accept :: proc() {
 	case .None:
 	case .Files:
 		if strings.has_prefix(s, ":") {
-			if b := active_buffer(); b != nil do go_to(b, parse_uint(s[1:]) - 1, 0, 0)
+			if b := active_buffer(); b != nil && len(s) > 1 do go_to(b, parse_uint(s[1:]) - 1, 0, 0)
 		} else if app.pal_sel < len(app.pal_items) {
 			item := app.pal_items[app.pal_sel]
 			open_file(strings.concatenate({item.all ? app.root : base_dir(), "/", item.label}, context.temp_allocator))
@@ -653,11 +669,14 @@ palette_accept :: proc() {
 		}
 	case .Branches:
 		if app.pal_sel < len(app.pal_items) {
-			name := app.pal_items[app.pal_sel].label
-			remote := strings.has_prefix(name, "origin/")
-			save_all()
-			git_op(app.git, "Switch", {"switch", remote ? name[7:] : name})
-		} else if s != "" do git_op(app.git, "Create branch", {"switch", "-c", s})
+			item := app.pal_items[app.pal_sel]
+			remote := strings.has_prefix(item.label, "origin/")
+			if item.create do git_op(app.git, "Create Branch", {"switch", "-c", item.label})
+			else if app.git.status == nil || item.label != app.git.status.branch {
+				save_all()
+				git_op(app.git, "Switch", {"switch", remote ? item.label[7:] : item.label})
+			}
+		}
 	case .New_File, .New_Folder, .Rename:
 		if s == "" do return
 		dir := mode == .Rename ? dir_name(path) : path
@@ -668,9 +687,13 @@ palette_accept :: proc() {
 			notify(fmt.tprintf("%s already exists", s), bad = true)
 			return
 		}
-		os.make_directory_all(dir_name(to))
+		made := os.make_directory_all(mode == .New_Folder ? to : dir_name(to))
 		#partial switch mode {
-		case .New_Folder: os.make_directory_all(to)
+		case .New_Folder:
+			if made != nil && !os.is_dir(to) {
+				notify(fmt.tprintf("Could not create %s", s), bad = true)
+				return
+			}
 		case .New_File:
 			if os.write_entire_file(to, []u8{}) != nil {
 				notify(fmt.tprintf("Could not create %s", s), bad = true)
@@ -860,6 +883,7 @@ zoom :: proc(to: f32) {
 handle_key :: proc(k: Key) -> bool {
 	cmd, shift, ctrl, alt := .Cmd in k.mods, .Shift in k.mods, .Ctrl in k.mods, .Alt in k.mods
 	b := active_buffer()
+	app.by_key = true
 
 	if k.code == KEY_ESCAPE {
 		if app.notice != "" do app.notice_until = time.tick_now()
@@ -879,8 +903,10 @@ handle_key :: proc(k: Key) -> bool {
 	}
 	if ctrl && !cmd do switch k.r {
 	case 'g':
-		if shift do show_view(.Git)
-		else do open_palette(.Files, initial = ":")
+		if shift {
+			show_view(.Git)
+			app.focus = .List
+		} else do open_palette(.Files, initial = ":")
 		return true
 	}
 	if cmd && !ctrl do switch k.r {
@@ -916,7 +942,11 @@ handle_key :: proc(k: Key) -> bool {
 		if shift do break
 		app.side_hidden = !app.side_hidden
 		return true
-	case 'e': if shift {show_view(.Files); return true}
+	case 'e':
+		if !shift do break
+		show_view(.Files)
+		app.focus = .List
+		return true
 	case 'f':
 		if shift {
 			show_view(.Search)
@@ -945,7 +975,10 @@ handle_key :: proc(k: Key) -> bool {
 		app.search_with.anchor, app.search_with.cursor = 0, len(app.search_with.text)
 		app.focus = len(app.search.text) == 0 ? .Search : .Search_With
 		return true
-	case 'g': find_step(shift ? -1 : 1); return true
+	case 'g':
+		if app.active < len(app.tabs) && app.tabs[app.active].diff != nil do app.tabs[app.active].diff.jump = shift ? -1 : 1
+		else do find_step(shift ? -1 : 1)
+		return true
 	case '=', '+': zoom(app.zoom + 1.0/15); return true
 	case '-': zoom(app.zoom - 1.0/15); return true
 	case '0': zoom(1); return true
@@ -972,7 +1005,6 @@ handle_key :: proc(k: Key) -> bool {
 			if app.focus == .Find do find_step(shift ? -1 : 1)
 			else do replace_one(cmd || alt)
 			return true
-		case KEY_TAB: app.focus = app.focus == .Find ? .Replace : .Find; return true
 		}
 	case .Search, .Search_With:
 		switch k.code {
@@ -981,25 +1013,44 @@ handle_key :: proc(k: Key) -> bool {
 				if can_replace() do app.ask = .Replace_All
 			} else do start_search()
 			return true
-		case KEY_TAB: app.focus = app.focus == .Search ? .Search_With : .Search; return true
+		case KEY_DOWN:
+			if app.rows == 0 do break
+			app.focus = .List
+			app.row_reveal = true
+			return true
 		}
 	case .Commit:
 		switch k.code {
 		case KEY_RETURN, KEY_ENTER: if cmd {commit_now(); return true}
-		case KEY_TAB: return true
+		}
+	case .List: if list_key(k) do return true
+	case .Control:
+		if app.control_row && (k.code == KEY_UP || k.code == KEY_DOWN) {
+			app.focus = .List
+			return list_key(k)
+		}
+		if k.code == KEY_RETURN || k.code == KEY_ENTER || k.r == ' ' {
+			if at := focused_item(); at != nil do press_item(at^)
+			return true
 		}
 	case .Editor:
 		if app.active < len(app.tabs) && app.tabs[app.active].diff != nil {
 			d := app.tabs[app.active].diff
 			page := gfx.size.y - 160
 			switch k.code {
-			case KEY_DOWN: d.scroll.y += gfx.line_h
-			case KEY_UP: d.scroll.y -= gfx.line_h
-			case KEY_PAGE_DOWN: d.scroll.y += page
-			case KEY_PAGE_UP: d.scroll.y -= page
+			case KEY_DOWN: d.scroll.y += gfx.line_h; return true
+			case KEY_UP: d.scroll.y -= gfx.line_h; return true
+			case KEY_PAGE_DOWN: d.scroll.y += page; return true
+			case KEY_PAGE_UP: d.scroll.y -= page; return true
+			case KEY_HOME: d.scroll.y = 0; return true
+			case KEY_END: d.scroll.y = f32(len(d.rows))*gfx.line_h; return true
+			case KEY_RETURN, KEY_ENTER: open_file(strings.clone(d.path, context.temp_allocator)); return true
 			}
-			return false
 		}
+	}
+	if k.code == KEY_TAB && app.focus != .Palette && (app.focus != .Editor || b == nil || b.binary) {
+		if len(items) > 0 do focus_step(shift ? -1 : 1)
+		return true
 	}
 
 	f := focused()

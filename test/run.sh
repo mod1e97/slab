@@ -2,7 +2,7 @@
 # Builds a debug version and runs the scripts next to this file, in parallel.
 cd "$(dirname "$0")/.." && ./build.sh debug || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-all="edit git files replace repos changes nested"
+all="edit keys git files replace repos changes nested"
 for t in $all; do (
 	folder=/work; [ $t = nested ] && folder=
 	fixture=test/fixture.sh; case $t in repos|changes|nested) fixture=test/fixture-repos.sh;; esac

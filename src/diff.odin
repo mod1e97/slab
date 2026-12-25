@@ -1,6 +1,7 @@
 package slab
 
 import "core:strings"
+import "core:time"
 
 Diff_Row :: struct {l, r: int} // line numbers, -1 is a filler. Equal lines have changed = false.
 Diff_Side :: struct {
@@ -23,6 +24,8 @@ Diff :: struct {
 	args:    [2]string, // git show arguments for each side, "" reads the working file, "-" is empty
 	loaded:  bool,
 	jumped:  bool, // scrolled to the first change
+	jump:    int, // to the next or the previous one
+	shown:   time.Tick, // since when it is waited for
 }
 
 diff_free :: proc(d: ^Diff) {

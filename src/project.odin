@@ -716,6 +716,7 @@ job_finished :: proc(j: ^Job) {
 		}
 		r.running = false
 		r.failed = !j.ok
+		app.pal_dirty = true // the branches show the current one
 		if !j.ok {
 			job_free(j)
 			return

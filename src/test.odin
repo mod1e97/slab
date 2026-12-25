@@ -86,6 +86,7 @@ test_run :: proc(script: string) {
 			case "esc": k.code = KEY_ESCAPE
 			case "backspace": k.code = KEY_BACKSPACE
 			case "delete": k.code = KEY_DELETE
+			case "space": k.r = ' '
 			case: k.r = rune(part[0])
 			}
 			for _ in 0 ..< max(len(f) > 1 ? parse_uint(f[1]) : 1, 1) do handle_key(k)
@@ -97,6 +98,7 @@ test_run :: proc(script: string) {
 			if x < 0 do x += gfx.size.x
 			if y < 0 do y += gfx.size.y
 			input.mouse = {x, y}
+			app.by_key = false
 			switch cmd {
 			case "click", "dclick":
 				for c in 1 ..= (cmd == "click" ? 1 : 2) {
@@ -127,6 +129,18 @@ test_run :: proc(script: string) {
 			dy, _ := strconv.parse_f32(rest)
 			input.scroll = {0, -dy}
 			frame_build()
+		case "expect-focus": // what has the keyboard
+			it := focused_item()
+			check(n, "focus", it == nil ? "nothing" : fmt.tprintf("%v %s", it.role, it.label), rest, &failed)
+		case "expect-item": // role and label of something on screen, then its state
+			sb := strings.builder_make(context.temp_allocator)
+			found := false
+			for it in items {
+				s := fmt.tprintf("%v %s%s%s", it.role, it.label, it.on ? " on" : "", it.off ? " off" : "")
+				if s == rest do found = true
+				fmt.sbprintf(&sb, "%s; ", s)
+			}
+			check(n, "item", found ? rest : strings.to_string(sb), rest, &failed)
 		case "case": app.match_case = rest == "on"
 		case "theme": theme = rest == "light" ? &LIGHT : &DARK
 		case "view": show_view(rest == "git" ? .Git : rest == "search" ? .Search : .Files)
@@ -174,7 +188,7 @@ test_run :: proc(script: string) {
 			got, _ := os.read_entire_file(strings.concatenate({app.root, "/", name}), context.allocator)
 			want, _ = strings.replace_all(want, `\r`, "\r")
 			check(n, name, string(got), unescape(want), &failed)
-		case "expect-tab": check(n, "tab", base_name(active_buffer() != nil ? active_buffer().path : app.tabs[app.active].diff.path), rest, &failed)
+		case "expect-tab": check(n, "tab", len(app.tabs) == 0 ? "none" : base_name(active_buffer() != nil ? active_buffer().path : app.tabs[app.active].diff.path), rest, &failed)
 		case "expect-state": check(n, "state", fmt.tprintf("changes=%d ahead=%d hits=%d notice=%s", len(app.git.status.changes), app.git.status.ahead, app.results == nil ? 0 : app.results.hit_count, app.notice), rest, &failed)
 		case "expect-repo": check(n, "repo", app.git.path == "" ? "none" : app.git.name, rest, &failed)
 		case "expect-message": check(n, "message", string(app.commit.text[:]), rest, &failed)

@@ -62,10 +62,13 @@ but not in `vendor` or `node_modules`.
 
 ## Good to know
 
-Colors follow the system: light or dark, and stronger with Increase Contrast. Everything but moving the dividers works with
-the keyboard alone, and it is described to VoiceOver.
+Colors follow the system: light or dark, and stronger with Increase Contrast. Everything works with the keyboard alone, and
+is described to VoiceOver. A divider moves with the arrows once ⇥ is on it; ↩ or a double click puts it back.
 
 The branch in the status bar switches branches. Type a name that does not exist to create it.
+
+When a pull stops at a conflict, Resolve Conflict opens the file at the first one. Edit it and stage it, and the same button
+finishes the merge or the rebase.
 
 Files save themselves a second after the last edit. If a file also changed on disk, slab does not overwrite it.
 

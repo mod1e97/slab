@@ -145,7 +145,7 @@ detect_indent :: proc(b: ^Buffer) {
 
 error_text :: proc(e: os.Error) -> string {
 	#partial switch e in e {
-	case os.General_Error: if e == .Not_Exist do return "the file or its folder no longer exists"
+	case os.General_Error: if e == .Not_Exist do return "the file or its folder does not exist"
 	}
 	return strings.to_lower(os.error_string(e), context.temp_allocator)
 }

@@ -49,6 +49,7 @@ app: struct {
 	closed:       [dynamic]string,
 	view:         View,
 	side_w:       f32,
+	nudge:        f32, // how far the keyboard moves the divider that has the focus
 	side_hidden:  bool,
 	git_split:    f32, // share of the git panel for the changes above the graph; 0 fits the list
 	diff_split:   f32, // share of a diff for the old side; 0 is half
@@ -110,7 +111,7 @@ app: struct {
 	notice:       string,
 	notice_until: time.Tick, // zero stays until it is closed
 	notice_bad:   bool, // something failed
-	notice_at:    Rect,
+	notice_shown: int, // bytes. The rest is what git said, for Copy
 	notice_copied: bool,
 }
 
@@ -119,7 +120,7 @@ test_clipboard: string
 app_init :: proc(target: string) {
 	app.state_dir = strings.concatenate({os.get_env("HOME", context.temp_allocator), "/Library/Application Support/slab"})
 	if d := os.get_env("SLAB_STATE", context.temp_allocator); d != "" do app.state_dir = strings.clone(d)
-	app.side_w = 340
+	app.side_w = SIDE_W
 	app.git = &no_repo
 	for f in ([]^Buffer{&app.find, &app.replace, &app.search, &app.search_with, &app.commit, &app.pal}) {
 		buffer_init(f)
@@ -302,9 +303,10 @@ go_to :: proc(b: ^Buffer, line, col, length: int) {
 	b.reveal = true
 }
 
-notify :: proc(s: string, bad := false) {
+notify :: proc(s: string, bad := false, more := "") {
 	delete(app.notice)
-	app.notice = strings.clone(s)
+	app.notice = more == "" ? strings.clone(s) : strings.concatenate({s, "\n\n", more})
+	app.notice_shown = len(s)
 	app.notice_bad = bad
 	app.notice_copied = false
 	app.notice_until = {}
@@ -488,7 +490,7 @@ ask_replace_all :: proc() {
 		else do where_ = fmt.tprintf("In %d repositories, such as %s. ", len(names), strings.join(names[:5], ", ", context.temp_allocator))
 	} else if app.multi do where_ = fmt.tprintf("In %s. ", base_name(j.repo))
 	detail := strings.concatenate({where_, "Only files open in a tab can be undone with ⌘Z."}, context.temp_allocator)
-	if confirm(title, detail, with == "" ? "Delete" : "Replace") do replace_in_files()
+	if confirm(title, detail, with == "" ? "Delete" : "Replace", lost = true) do replace_in_files()
 	win.redraw = true
 }
 
@@ -580,6 +582,7 @@ open_palette :: proc(mode: Palette, path := "", initial := "") {
 	app.focus = .Palette
 	app.pal_sel, app.pal_scroll = 0, 0
 	app.pal_dirty = true
+	if mode == .Repos do app.pal_sel = 1 // the one before the current one
 	delete(app.pal_path)
 	app.pal_path = strings.clone(path)
 	set_field(&app.pal, initial)
@@ -629,7 +632,7 @@ palette_update :: proc() {
 	clear(&app.pal_items)
 	if app.pal_mode == .Repos {
 		needle := strings.to_lower(strings.trim_space(string(app.pal.text[:])), context.temp_allocator)
-		for r in repos_by_use() do if needle != "" || r != app.git {
+		for r in repos_by_use() {
 			score := needle == "" ? 0 : fuzzy(needle, r.name)
 			if score >= 0 do append(&app.pal_items, Pal_Item{label = r.name, score = score, repo = r})
 		}
@@ -821,8 +824,22 @@ replace_one :: proc(all: bool) {
 
 commit_now :: proc() {
 	msg := strings.trim_space(string(app.commit.text[:]))
-	if app.git.status == nil || len(app.git.status.changes) == 0 do return
-	if msg == "" {
+	if app.git.status == nil || len(app.git.status.changes) == 0 && app.git.status.joining == .No do return
+	names := make([dynamic]string, context.temp_allocator)
+	for c in app.git.status.changes do if is_conflict(c) do append(&names, strings.clone(c.path, context.temp_allocator))
+	if len(names) > 0 {
+		if path := strings.concatenate({app.git.path, "/", names[0]}, context.temp_allocator); os.exists(path) {
+			open_file(path)
+			if b := active_buffer(); b != nil && b.path == path do for l in 0 ..< len(b.lines) do if is_marker(line_string(b, l)) {
+				go_to(b, l, 0, 0)
+				break
+			}
+		}
+		if len(names) == 1 do notify(fmt.tprintf("%s is in conflict. Edit it to what it should be, then stage it and commit.", names[0]), bad = true)
+		else do notify(fmt.tprintf("%d files are in conflict: %s. Edit them to what they should be, then stage them and commit.", len(names), strings.join(names[:], ", ", context.temp_allocator)), bad = true)
+		return
+	}
+	if msg == "" && app.git.status.joining == .No {
 		app.no_message = true // the field says so
 		app.focus = .Commit
 		return
@@ -834,23 +851,27 @@ commit_now :: proc() {
 	}
 	save_all()
 	staged := false
-	for c in app.git.status.changes {
-		if is_conflict(c) {
-			notify("Resolve the conflicts and stage them first")
-			return
-		}
-		if c.x != ' ' && c.x != '?' do staged = true
-	}
-	if staged do git_op(app.git, "Commit", {"commit", "-m", msg})
+	for c in app.git.status.changes do if c.x != ' ' && c.x != '?' do staged = true
+	if join := app.git.status.joining; join != .No { // git has a message for these
+		ops := make([dynamic][]string, context.temp_allocator)
+		if !staged do append(&ops, []string{"add", "-A"})
+		if msg != "" do append(&ops, []string{"commit", "-m", msg})
+		else if join == .Merge do append(&ops, []string{"commit", "--no-edit", "--cleanup=strip"})
+		if join == .Rebase do append(&ops, []string{"rebase", "--continue"})
+		git_op(app.git, join == .Merge ? "Finish Merge" : "Continue Rebase", ..ops[:])
+	} else if staged do git_op(app.git, "Commit", {"commit", "-m", msg})
 	else do git_op(app.git, "Commit", {"add", "-A"}, {"commit", "-m", msg}) // smart commit: nothing staged means everything
 }
 
 sync_now :: proc() {
 	if app.git.status == nil do return
+	if join := app.git.status.joining; join != .No {
+		notify(join == .Merge ? "Finish the merge first" : "Finish the rebase first", bad = true)
+		return
+	}
 	save_all()
-	if app.git.status.upstream == "" do git_op(app.git, "Publish", {"push", "-u", "origin", "HEAD"})
-	else if app.git.status.behind > 0 do git_op(app.git, "Sync", {"pull"}, {"push"})
-	else do git_op(app.git, "Sync", {"push"})
+	if app.git.status.upstream == "" do git_op(app.git, "Publish Branch", {"push", "-u", "origin", "HEAD"})
+	else do git_op(app.git, "Sync Changes", {"pull"}, {"push"}) // there can be more to pull than the last fetch saw
 }
 
 stage :: proc(r: ^Repo, c: Change, on: bool) {
@@ -1194,8 +1215,14 @@ handle_key :: proc(k: Key) -> bool {
 			app.focus = .List
 			return list_key(k)
 		}
+		at := focused_item()
+		if at != nil && at.role == .Splitter do switch k.code {
+		case KEY_LEFT, KEY_UP: app.nudge -= 16; return true
+		case KEY_RIGHT, KEY_DOWN: app.nudge += 16; return true
+		case KEY_RETURN, KEY_ENTER: press_item(at^, clicks = 2); return true
+		}
 		if k.code == KEY_RETURN || k.code == KEY_ENTER || k.r == ' ' {
-			if at := focused_item(); at != nil do press_item(at^, right = ctrl && at.menu)
+			if at != nil do press_item(at^, right = ctrl && at.menu)
 			return true
 		}
 	case .Editor:

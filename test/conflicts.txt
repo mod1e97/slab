@@ -1,0 +1,64 @@
+# both sides changed the same line, git merges
+size 1200 760
+wait
+view git
+wait
+expect-access AXButton Commit All +press
+sh git config pull.rebase false; git clone -q ../remote.git ../other; cd ../other; git config user.name T; git config user.email t@e.com; sed -i '' 's/limit = 10/limit = 99/' src/app.ts; git commit -qam "Other limit"; git push -q
+sh git add -A; git commit -qm "Mine"
+wait
+sync
+wait
+expect-item Button Resolve Conflict
+expect-said Sync Changes failed\nBoth sides changed the same lines. Resolve the files marked with C, stage them and commit.
+key esc
+wait
+# commit shows where, and says what to do
+commit
+wait
+expect-tab app.ts
+expect-state changes=1 ahead=2 hits=0 notice=src/app.ts is in conflict. Edit it to what it should be, then stage it and commit.
+key cmd+shift+right
+key cmd+c
+sh git show origin/main:src/app.ts > src/app.ts
+stage src/app.ts
+wait
+expect-item Button Finish Merge
+sync
+expect-state changes=1 ahead=2 hits=0 notice=Finish the merge first
+# without a message it is the one of git
+commit
+wait
+expect-state changes=0 ahead=3 hits=0 notice=
+sh test "$(git log -1 --format=%B | head -1 | cut -c1-19)" = "Merge branch 'main'"
+sh test "$(git log -1 --format=%B | grep -c onflict)" = 0
+sync
+wait
+expect-state changes=0 ahead=0 hits=0 notice=
+
+# the same with a rebase, in two commits
+sh cd ../other; git pull -q; echo theirs > a.txt; echo theirs > b.txt; git add -A; git commit -qm "Theirs"; git push -q
+sh git config pull.rebase true; echo mine > a.txt; git add -A; git commit -qm "Mine a"; echo mine > b.txt; git add -A; git commit -qm "Mine b"
+wait
+sync
+wait
+expect-item Button Branch main, rebasing
+sh echo both > a.txt
+stage a.txt
+wait
+expect-item Button Continue Rebase
+commit
+wait
+# the next one stops too, with nothing lost
+expect-item Button Resolve Conflict
+expect-file a.txt both\n
+sh echo both > b.txt
+stage b.txt
+wait
+message Mine b, joined
+commit
+wait
+expect-item Button Branch main
+expect-message 
+expect-state changes=0 ahead=2 hits=0 notice=
+sh test "$(git log -2 --format=%s | tr '\n' ,)" = "Mine b, joined,Mine a,"

@@ -24,7 +24,10 @@ for name, strong in (("DARK", 0), ("LIGHT", 0), ("DARK", 1), ("LIGHT", 1)):
     if strong: # as theme_set() does it, for 7:1
         one["bright"] = (255,)*3 if name == "DARK" else (0,)*3
         mix = lambda c, much=more_hue: tuple(int(v + (b - v)*much) for v, b in zip(c, one["bright"]))
-        for k in ("text", "dim", "faint", "outline", "accent", "added", "modified", "deleted"): one[k] = mix(one[k], more)
+        for k in ("text", "dim", "faint", "outline", "accent"): one[k] = mix(one[k], more)
+        for k in ("added", "modified", "deleted"): one[k] = mix(one[k])
+        for k in ("primary", "primary_hot", "primary_down"): one[k] = tuple(int(v*0.75) for v in one[k])
+        one["on_primary"] = (255,)*3
         hues, many["brackets"], tokens = [mix(c) for c in hues], [mix(c, 0.5) for c in many["brackets"]], [mix(c, 0.5) for c in tokens]
     rows = [one[k] for k in ("panel", "hover", "selected")]
     code = [one[k] for k in ("editor", "line", "selection", "match")] + many["diff"] + many["diff_strong"]
@@ -32,6 +35,7 @@ for name, strong in (("DARK", 0), ("LIGHT", 0), ("DARK", 1), ("LIGHT", 1)):
     checks += [(k, [one[k]], [one["raised"]], 4.5) for k in ("text", "dim", "faint", "accent", "deleted", "added", "modified")]
     checks += [
         ("bright", [one["bright"]], rows + [one[k] for k in ("editor", "field", "selection", "match", "button", "button_hot", "button_down", "raised")], 4.5),
+        ("on_primary", [one["on_primary"]], [one[k] for k in ("primary", "primary_hot", "primary_down")], 4.5),
         ("deleted in a field", [one["deleted"]], [one["field"]], 4.5),
         ("faint", [one["faint"]], rows + [one["editor"], one["field"], one["line"]], 4.5),
         ("outline", [one["outline"]], [one["panel"], one["field"]], 3),

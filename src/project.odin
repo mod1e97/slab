@@ -55,6 +55,7 @@ Job :: struct {
 	marks:     map[string]u8, // path or parent folder -> status letter
 	branch:    string,
 	unborn:    bool, // no commits yet
+	joining:   enum {No, Merge, Rebase}, // stopped halfway, by a conflict most of the time
 	upstream:  string,
 	ahead, behind: int,
 	commits:   [dynamic]Commit,
@@ -169,7 +170,20 @@ job_run :: proc(j: ^Job) {
 	case .Status:
 		out: string
 		out, j.ok = git(j.repo, "status", "--porcelain=v1", "-b", "-z", "-uall", "--ignored=matching")
-		if j.ok do parse_status(j, out)
+		if !j.ok do break
+		parse_status(j, out)
+		dir := strings.concatenate({j.repo, "/.git"})
+		if link, err := os.read_entire_file(dir, context.allocator); err == nil { // a worktree or a submodule has a file that says where it is
+			dir = strings.trim_space(strings.trim_prefix(string(link), "gitdir: "))
+			if !strings.has_prefix(dir, "/") do dir = strings.concatenate({j.repo, "/", dir})
+		}
+		if os.exists(strings.concatenate({dir, "/MERGE_HEAD"})) do j.joining = .Merge
+		for name in ([]string{"/rebase-merge/head-name", "/rebase-apply/head-name"}) {
+			if ref, err := os.read_entire_file(strings.concatenate({dir, name}), context.allocator); err == nil {
+				j.joining = .Rebase
+				j.branch = fmt.aprintf("%s, rebasing", strings.trim_prefix(strings.trim_space(string(ref)), "refs/heads/"))
+			}
+		}
 	case .Log:
 		out: string
 		out, j.ok = git(j.repo, "log", "--branches", "--remotes", "HEAD", "--topo-order", "-n", fmt.aprint(j.n),
@@ -180,6 +194,9 @@ job_run :: proc(j: ^Job) {
 		j.ok = true
 		for op in j.ops {
 			out, ok := run(j.repo, op, true, env)
+			if !ok && strings.contains(string(out), "divergent branches") { // nothing says how to join them, so merge, as git always did
+				out, ok = run(j.repo, {"git", "pull", "--no-rebase"}, true, env)
+			}
 			if !ok {
 				j.ok = false
 				j.message = strings.trim_space(string(out))
@@ -273,7 +290,7 @@ parse_status :: proc(j: ^Job, out: string) {
 				j.upstream = s[at + 3:]
 				s = s[:at]
 			}
-			j.branch = s
+			j.branch = s == "HEAD (no branch)" ? "no branch" : s
 			continue
 		}
 		c := Change{x = p[0], y = p[1], path = p[3:]}
@@ -299,6 +316,11 @@ parse_status :: proc(j: ^Job, out: string) {
 
 is_conflict :: proc(c: Change) -> bool {
 	return c.x == 'U' || c.y == 'U' || c.x == 'A' && c.y == 'A' || c.x == 'D' && c.y == 'D'
+}
+
+is_marker :: proc(line: string) -> bool { // what git writes around the two versions
+	for m in ([]string{"<<<<<<< ", "||||||| ", ">>>>>>> "}) do if strings.has_prefix(line, m) do return true
+	return line == "=======" || line == "|||||||"
 }
 
 status_letter :: proc(c: Change) -> u8 {
@@ -561,6 +583,26 @@ repos_pump :: proc() {
 	}
 }
 
+// The common ways to fail in plain words, "" for the others.
+git_reason :: proc(said: string) -> string {
+	KNOWN :: [][2]string{
+		{"CONFLICT", "Both sides changed the same lines. Resolve the files marked with C, stage them and commit."},
+		{"would be overwritten", "It would overwrite files that you changed. Commit or discard those changes first."},
+		{"[rejected]", "There are new commits on the other side. Sync again to get them first."},
+		{"Could not resolve host", "The server was not found. Check the internet connection."},
+		{"Connection refused", "The server did not answer. Check the internet connection."},
+		{"timed out", "The server did not answer. Check the internet connection."},
+		{"Authentication failed", "The server did not accept the sign-in. Sign in with git in a terminal, then try again."},
+		{"could not read Username", "The server wants a sign-in. Sign in with git in a terminal, then try again."},
+		{"Permission denied (publickey", "The server did not accept the SSH key."},
+		{"does not appear to be a git repository", "This repository has no remote that can be reached. Add one with “git remote add origin”."},
+		{"unable to auto-detect email", "Git does not know who you are. Set user.name and user.email with “git config”."},
+		{"index.lock", "Another git command is running here. Try again when it is done."},
+	}
+	for k in KNOWN do if strings.contains(said, k[0]) do return k[1]
+	return ""
+}
+
 // Runs git commands one after the other, stopping at the first failure.
 git_busy :: proc() -> bool { // one command at a time, and never drop one silently
 	if app.op_running == "" do return false
@@ -796,9 +838,10 @@ job_finished :: proc(j: ^Job) {
 		if j.ok && app.notice_bad do app.notice_until = time.tick_now()
 		if !j.ok && !(j.what == "Fetch" && len(j.ops[0]) == 3) { // the one nobody asked for is quiet
 			where_ := app.multi ? fmt.tprintf(" in %s", r != nil ? r.name : base_name(j.repo)) : ""
-			notify(fmt.tprintf("%s failed%s\n%s", j.what, where_, j.message), bad = true)
+			if why := git_reason(j.message); why != "" do notify(fmt.tprintf("%s failed%s\n%s", j.what, where_, why), bad = true, more = j.message)
+			else do notify(fmt.tprintf("%s failed%s\n%s", j.what, where_, j.message), bad = true)
 		}
-		if j.ok && j.what == "Commit" && r != nil {
+		if j.ok && (j.what == "Commit" || j.what == "Finish Merge" || j.what == "Continue Rebase") && r != nil {
 			if r == app.git do set_field(&app.commit, "")
 			delete(r.draft)
 			r.draft = ""

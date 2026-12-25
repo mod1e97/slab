@@ -154,11 +154,13 @@ access_classes :: proc() {
 			it := access_item(self)
 			if it == nil || class != access.classes.item do return true
 			switch name {
-			case "accessibilityPerformPress", "setAccessibilityFocused:": return it.role != .Label
+			case "accessibilityPerformPress": return it.role != .Label && it.role != .Splitter
+			case "setAccessibilityFocused:": return it.role != .Label
+			case "accessibilityPerformIncrement", "accessibilityPerformDecrement": return it.role == .Splitter
 			case "accessibilityPerformShowMenu": return it.menu
 			case "isAccessibilityDisclosed", "setAccessibilityDisclosed:": return it.fold != .None
 			case "accessibilityDisclosureLevel", "accessibilityIndex", "isAccessibilitySelected", "accessibilityChildren": return it.role == .Row
-			case "accessibilityValue": return it.role == .Toggle || it.role == .Tab || it.role == .Label
+			case "accessibilityValue": return it.role == .Toggle || it.role == .Tab || it.role == .Label || it.role == .Splitter
 			}
 			return true
 		}), "c@::")
@@ -187,6 +189,16 @@ access_classes :: proc() {
 		access_changed()
 	}
 
+	move :: proc "c" (self: id, by: f32) -> bool { // a divider
+		context = win.ctx
+		it := access_item(self)
+		if it == nil || it.role != .Splitter do return false
+		focus_item(it)
+		app.nudge = by
+		access_changed()
+		return true
+	}
+
 	{ // buttons, tabs, rows and the text that only says something
 		cls := base("SlabItem")
 		add(cls, "accessibilityLabel", rawptr(label), "@@:")
@@ -201,6 +213,7 @@ access_classes :: proc() {
 			case .Tab: return NS.AT("AXRadioButton")
 			case .Row: return NS.AT("AXRow")
 			case .Label: return NS.AT("AXStaticText")
+			case .Splitter: return NS.AT("AXSplitter")
 			}
 			return NS.AT("AXButton")
 		}), "@@:")
@@ -219,6 +232,7 @@ access_classes :: proc() {
 			if it != nil do #partial switch it.role {
 			case .Toggle, .Tab: return id(NS.Number.numberWithBool(it.on))
 			case .Label: return id(access_string(it.label))
+			case .Splitter: return id(NS.Number.numberWithInt(i32(it.level)))
 			}
 			return nil
 		}), "@@:")
@@ -273,6 +287,8 @@ access_classes :: proc() {
 			access_changed()
 			return true
 		}), "c@:")
+		add(cls, "accessibilityPerformIncrement", rawptr(proc "c" (self: id, cmd: SEL) -> bool {return move(self, 16)}), "c@:")
+		add(cls, "accessibilityPerformDecrement", rawptr(proc "c" (self: id, cmd: SEL) -> bool {return move(self, -16)}), "c@:")
 		add(cls, "accessibilityPerformShowMenu", rawptr(proc "c" (self: id, cmd: SEL) -> bool {
 			context = win.ctx
 			it := access_item(self)

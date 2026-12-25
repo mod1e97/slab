@@ -94,7 +94,9 @@ test_run :: proc(script: string) {
 			case: k.r = rune(part[0])
 			}
 			for _ in 0 ..< max(len(f) > 1 ? parse_uint(f[1]) : 1, 1) do handle_key(k)
+			win.redraw = false
 			frame_build()
+			if win.redraw do frame_build()
 		case "click", "rclick", "move", "drag", "dclick": // x y; negative x counts from the right edge
 			f := strings.fields(rest)
 			x, _ := strconv.parse_f32(f[0])
@@ -174,12 +176,14 @@ test_run :: proc(script: string) {
 			f := strings.fields(rest)
 			obj := intrinsics.objc_send(^NS.Object, test_view(), "accessibilityFocusedUIElement")
 			intrinsics.objc_send(nil, obj, "setAccessibilitySelectedTextRange:", NS._NSRange{NS.UInteger(parse_uint(f[0])), NS.UInteger(parse_uint(f[1]))})
-		case "access-press", "access-focus", "access-open", "access-close":
+		case "access-press", "access-focus", "access-open", "access-close", "access-more", "access-less":
 			obj: ^NS.Object
 			for it in items do if it.label == rest do obj = (^NS.Object)(access_object(it.id, it.role))
 			if obj == nil do check(n, cmd, "not there", rest, &failed)
 			else do switch cmd {
 			case "access-press": intrinsics.objc_send(bool, obj, "accessibilityPerformPress")
+			case "access-more": intrinsics.objc_send(bool, obj, "accessibilityPerformIncrement")
+			case "access-less": intrinsics.objc_send(bool, obj, "accessibilityPerformDecrement")
 			case "access-focus": intrinsics.objc_send(nil, obj, "setAccessibilityFocused:", bool(true))
 			case: intrinsics.objc_send(nil, obj, "setAccessibilityDisclosed:", bool(cmd == "access-open"))
 			}
@@ -192,7 +196,7 @@ test_run :: proc(script: string) {
 			access_tick()
 			said := strings.join(test_access[:], "; ", context.temp_allocator)
 			found := false
-			for s in test_access do if s == rest do found = true
+			for s in test_access do if s == unescape(rest) do found = true
 			check(n, "said", found ? rest : said, rest, &failed)
 			clear(&test_access)
 		case "case": app.match_case = rest == "on"
@@ -311,9 +315,10 @@ test_access_tree :: proc(list: ^NS.Array, sb: ^strings.Builder, depth: int) {
 		case "AXRow":
 			if intrinsics.objc_send(bool, obj, "isAccessibilitySelected") do strings.write_string(sb, " selected")
 			if intrinsics.objc_send(bool, obj, "isAccessibilityDisclosed") do strings.write_string(sb, " open")
+		case "AXSplitter": fmt.sbprintf(sb, " %d", intrinsics.objc_send(int, intrinsics.objc_send(^NS.Object, obj, "accessibilityValue"), "intValue"))
 		case "AXTextArea", "AXTextField": fmt.sbprintf(sb, " %d", intrinsics.objc_send(int, obj, "accessibilityNumberOfCharacters"))
 		}
-		for a in ([][2]cstring{{"accessibilityPerformPress", "press"}, {"accessibilityPerformShowMenu", "menu"}, {"setAccessibilityDisclosed:", "fold"}, {"setAccessibilitySelectedTextRange:", "select"}}) {
+		for a in ([][2]cstring{{"accessibilityPerformPress", "press"}, {"accessibilityPerformShowMenu", "menu"}, {"setAccessibilityDisclosed:", "fold"}, {"setAccessibilitySelectedTextRange:", "select"}, {"accessibilityPerformIncrement", "more"}}) {
 			if intrinsics.objc_send(bool, obj, "isAccessibilitySelectorAllowed:", ObjC.sel_registerName(a[0])) do fmt.sbprintf(sb, " +%s", a[1])
 		}
 		strings.write_string(sb, "\n")

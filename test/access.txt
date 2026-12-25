@@ -90,3 +90,24 @@ wait
 type many
 wait
 expect-rows 200 60
+
+# the dividers move with the arrow keys and VoiceOver, return puts them back
+key esc
+size 1000 640
+view git
+wait
+expect-access AXSplitter Sidebar Edge 66 +more
+access-focus Sidebar Edge
+expect-focus Splitter Sidebar Edge
+key left 2
+expect-access AXSplitter Sidebar Edge 63 +more
+access-less Sidebar Edge
+expect-access AXSplitter Sidebar Edge 61 +more
+key right 2
+expect-access AXSplitter Sidebar Edge 64 +more
+key enter
+expect-access AXSplitter Sidebar Edge 66 +more
+access-more Changes and Graph
+expect-focus Splitter Changes and Graph
+key enter
+expect-splits 0.00 0.00

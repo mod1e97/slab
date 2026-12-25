@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:hash"
 import "core:math"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
@@ -18,7 +19,8 @@ Theme :: struct {
 	border, outline, guide, accent: Color, // outline is for fields, which must be found without their text
 	thumb, shade:                   Color,
 	bright, text, dim, faint, off:  Color, // off is for icons that cannot be pressed now
-	button, button_hot, button_down: Color,
+	button, button_hot, button_down: Color, // what is on, or pressed
+	primary, primary_hot, primary_down, on_primary: Color, // the button to press, and its text
 	raised, edge:                   Color, // what lies above the rest
 	selection, match, caret:        Color,
 	added, modified, deleted:       Color,
@@ -36,6 +38,7 @@ DARK := Theme{
 	thumb = {0x90, 0x90, 0x90, 110}, shade = {0, 0, 0, 110},
 	bright = {0xe6, 0xe8, 0xea, 255}, text = {0xc4, 0xc5, 0xc5, 255}, dim = {0xa6, 0xaa, 0xab, 255}, faint = {0x95, 0x99, 0x9b, 255}, off = {0x56, 0x5a, 0x5c, 255},
 	button = {0x21, 0x41, 0x51, 255}, button_hot = {0x2a, 0x52, 0x66, 255}, button_down = {0x1a, 0x34, 0x42, 255},
+	primary = {0x21, 0x41, 0x51, 255}, primary_hot = {0x2a, 0x52, 0x66, 255}, primary_down = {0x1a, 0x34, 0x42, 255}, on_primary = {0xe6, 0xe8, 0xea, 255},
 	raised = {0x20, 0x22, 0x24, 255}, edge = {0x44, 0x49, 0x4b, 255},
 	selection = {0x1d, 0x3f, 0x5c, 255}, match = {0x4a, 0x37, 0x10, 255}, caret = {0xe6, 0xed, 0xf3, 255},
 	added = {0x7f, 0xb7, 0x85, 255}, modified = {0xc2, 0xa0, 0x70, 255}, deleted = {0xe8, 0x7a, 0x66, 255},
@@ -58,6 +61,7 @@ LIGHT := Theme{
 	thumb = {0x50, 0x55, 0x58, 110}, shade = {0x20, 0x28, 0x2c, 50},
 	bright = {0x14, 0x16, 0x18, 255}, text = {0x33, 0x37, 0x39, 255}, dim = {0x4d, 0x52, 0x55, 255}, faint = {0x5b, 0x60, 0x64, 255}, off = {0xa9, 0xae, 0xb1, 255},
 	button = {0xbf, 0xd8, 0xe4, 255}, button_hot = {0xab, 0xcb, 0xdb, 255}, button_down = {0x96, 0xbc, 0xd0, 255},
+	primary = {0x28, 0x68, 0x87, 255}, primary_hot = {0x1f, 0x57, 0x73, 255}, primary_down = {0x18, 0x47, 0x5f, 255}, on_primary = {0xff, 0xff, 0xff, 255},
 	raised = {0xfb, 0xfc, 0xfc, 255}, edge = {0xbd, 0xc2, 0xc5, 255},
 	selection = {0xc0, 0xdc, 0xf4, 255}, match = {0xf7, 0xdd, 0x94, 255}, caret = {0x14, 0x16, 0x18, 255},
 	added = {0x1c, 0x66, 0x33, 255}, modified = {0x7a, 0x4e, 0x0a, 255}, deleted = {0xa8, 0x2a, 0x1b, 255},
@@ -82,13 +86,16 @@ theme_set :: proc(dark, contrast: bool) {
 	theme = dark ? &DARK : &LIGHT
 	if !contrast do return
 	MORE :: 0.6
-	MORE_HUE :: 0.36 // these must stay apart from each other
+	MORE_HUE :: 0.4 // these must stay apart from each other
 	t := theme^
 	t.bright = dark ? {255, 255, 255, 255} : {0, 0, 0, 255}
 	more :: proc(c: ^Color, to: Color, much: f32 = MORE_HUE) {
 		for i in 0 ..< 3 do c[i] = u8(f32(c[i]) + (f32(to[i]) - f32(c[i]))*much)
 	}
-	for c in ([]^Color{&t.text, &t.dim, &t.faint, &t.outline, &t.accent, &t.added, &t.modified, &t.deleted}) do more(c, t.bright, MORE)
+	for c in ([]^Color{&t.text, &t.dim, &t.faint, &t.outline, &t.accent}) do more(c, t.bright, MORE)
+	for c in ([]^Color{&t.added, &t.modified, &t.deleted}) do more(c, t.bright)
+	for c in ([]^Color{&t.primary, &t.primary_hot, &t.primary_down}) do more(c, {0, 0, 0, 255}, 0.25)
+	t.on_primary = {255, 255, 255, 255}
 	for &c in t.hue do more(&c, t.bright)
 	for &c in t.brackets do more(&c, t.bright, 0.5)
 	for &c in t.tokens do more(&c, t.bright, 0.5)
@@ -106,6 +113,7 @@ TITLE_H :: 32
 TAB_H :: 35
 STATUS_H :: 24
 ROW_H :: 22
+SIDE_W :: 340
 
 margin: f32 // how far out of view the lists still go. VoiceOver walks from row to row, and the next one must be there
 
@@ -127,8 +135,12 @@ ui :: proc() {
 	if app.focus != .Palette do app.pal_mode = .None // a command went elsewhere
 	if app.focus != .Commit || len(app.commit.text) > 0 do app.no_message = false
 	pal := app.pal_mode != .None
-	covered := pal || app.notice != "" && app.drag == nil && inside(app.notice_at, mouse)
-	if covered do input.mouse, input.pressed, input.right_pressed, input.middle_pressed, input.scroll = {-1, -1}, false, false, false, {}
+	if pal do input.mouse, input.pressed, input.right_pressed, input.middle_pressed, input.scroll = {-1, -1}, false, false, false, {}
+
+	// A short message is in the status bar, a longer one and a failure get room above it.
+	note := app.notice != "" && !app.notice_bad && text_width(FONT_SMALL, app.notice) < w*0.45
+	bottom := h - STATUS_H
+	if app.notice != "" && !note do bottom -= notice_ui({0, TITLE_H, w, bottom - TITLE_H})
 
 	side_w := app.side_hidden ? 0 : min(app.side_w, max(w - 420, 170)) // two sides of a diff need the rest
 	fill({0, 0, w, TITLE_H}, theme.panel)
@@ -142,16 +154,24 @@ ui :: proc() {
 	if icon_button("sidebar.right", app.side_hidden ? "Show Sidebar" : "Hide Sidebar", {w - 35, 4, 28, 24}, 13, keys = "⌘B") do app.side_hidden = !app.side_hidden
 	else if clicked({80, 0, w - 120, TITLE_H}) do win.drag_window = true
 
-	edge := Rect{w - side_w - 3, TITLE_H, 6, h - TITLE_H - STATUS_H}
+	edge := Rect{w - side_w - 3, TITLE_H, 6, bottom - TITLE_H}
+	on_edge := false
 	if !app.side_hidden {
-		if clicked(edge) do app.drag = &app.side_w
+		by: f32
+		if by, on_edge = divider(edge, "Sidebar Edge", w - side_w, w); by != 0 do app.side_w = clamp(side_w - by, 170, max(w - 420, 170))
+		side_w = min(app.side_w, max(w - 420, 170))
+		if clicked(edge) {
+			if input.clicks == 2 do app.side_w = SIDE_W
+			else do app.drag = &app.side_w
+			input.pressed = false
+		}
 		if app.drag == &app.side_w {
 			app.side_w = clamp(w - input.mouse.x, 170, max(w - 420, 170))
 			side_w = app.side_w
 		}
 	}
 
-	main := Rect{0, TITLE_H, w - side_w, h - TITLE_H - STATUS_H}
+	main := Rect{0, TITLE_H, w - side_w, bottom - TITLE_H}
 	{
 		old := push_clip(main); defer gfx.clip = old
 		tabs_ui({main.x, main.y, main.w, TAB_H})
@@ -164,26 +184,20 @@ ui :: proc() {
 		}
 	}
 	if side_w > 0 {
-		side := Rect{w - side_w, TITLE_H, side_w, h - TITLE_H - STATUS_H}
+		side := Rect{w - side_w, TITLE_H, side_w, bottom - TITLE_H}
 		old := push_clip(side)
 		fill(side, theme.panel)
 		fill({side.x, side.y, 1, side.h}, theme.border)
 		side_ui({side.x + 1, side.y, side.w - 1, side.h})
 		gfx.clip = old
-		if app.drag == &app.side_w || app.drag == nil && hot(edge) {
-			fill({side.x - 1, side.y, 3, side.h}, theme.accent)
-			win.cursor = .Resize
-		}
+		dragged := app.drag == &app.side_w || app.drag == nil && hot(edge)
+		if dragged do win.cursor = .Resize
+		if dragged || on_edge do fill({side.x - 1, side.y, 3, side.h}, theme.accent)
 	}
-	status_ui({0, h - STATUS_H, w, STATUS_H})
+	status_ui({0, h - STATUS_H, w, STATUS_H}, note)
+	app.nudge = 0
 
-	if covered do input.mouse, input.pressed, input.right_pressed, input.middle_pressed, input.scroll = mouse, pressed, right, middle, scroll
-	if app.notice != "" {
-		if covered do win.cursor = .Arrow
-		if pal do input.pressed = false
-		notice_ui()
-		input.pressed = pressed
-	}
+	if pal do input.mouse, input.pressed, input.right_pressed, input.middle_pressed, input.scroll = mouse, pressed, right, middle, scroll
 	if pal {
 		win.cursor = .Arrow
 		items_clear() // nothing else can be used until it closes
@@ -221,9 +235,22 @@ scroll_in :: proc(r: Rect, value: ^f32, content: f32, across := false) {
 
 // The line at pos (from the top or left of r) can be dragged; a double click goes back to the default.
 // Returns whether to highlight it.
-drag_split :: proc(r: Rect, pos: f32, split: ^f32, down: bool) -> bool {
+// Tab gets to it, then the arrow keys move it. Returns by how much, and whether it has the focus.
+divider :: proc(edge: Rect, label: string, pos, size: f32, loc := #caller_location) -> (by: f32, on: bool) {
+	it := add_item(edge, label, .Splitter, loc = loc)
+	on = app.focus == .Control && app.control == it.id && it.id != 0
+	if on do by = app.nudge
+	if by != 0 do win.redraw = true // the item is still where it was
+	if on && app.by_key do it.tip = "Arrow keys move it, ↩ puts it back"
+	it.level = int(clamp((pos + by)/size, 0, 1)*100 + 0.5)
+	return by, on && app.by_key
+}
+
+drag_split :: proc(r: Rect, pos: f32, split: ^f32, down: bool, label: string) -> bool {
 	edge := down ? Rect{r.x, r.y + pos - 4, r.w, 8} : Rect{r.x + pos - 4, r.y, 8, r.h}
 	mouse := down ? input.mouse.y - r.y : input.mouse.x - r.x
+	by, on := divider(edge, label, pos, down ? r.h : r.w)
+	if by != 0 do split^ = clamp((pos + by)/(down ? r.h : r.w), 0.01, 0.99)
 	if clicked(edge) {
 		input.pressed = false
 		if input.clicks == 2 do split^ = 0
@@ -233,7 +260,7 @@ drag_split :: proc(r: Rect, pos: f32, split: ^f32, down: bool) -> bool {
 	if app.drag == split && abs(mouse - app.drag_from - pos) >= 1 {
 		split^ = clamp((mouse - app.drag_from)/(down ? r.h : r.w), 0.01, 0.99)
 	}
-	if app.drag != split && !(app.drag == nil && hot(edge)) do return false
+	if app.drag != split && !(app.drag == nil && hot(edge)) do return on
 	win.cursor = down ? .Resize_Down : .Resize
 	return true
 }
@@ -253,8 +280,8 @@ scrollbar :: proc(r: Rect, value: ^f32, content: f32, across := false) { // draw
 }
 
 // Text that is not the name of something else: VoiceOver reads it when it appears, unless it is quiet.
-say :: proc(font: Font_Id, s: string, x, y, h: f32, color: Color, max_x: f32 = max(f32), quiet := false, loc := #caller_location) -> f32 {
-	end := text(font, s, x, y, h, color, max_x)
+say :: proc(font: Font_Id, s: string, x, y, h: f32, color: Color, max_x: f32 = max(f32), quiet := false, middle := false, loc := #caller_location) -> f32 {
+	end := text(font, s, x, y, h, color, max_x, middle)
 	if s != "" do add_item({x, y, end - x, h}, s, .Label, loc = loc).quiet = quiet
 	return end
 }
@@ -516,7 +543,7 @@ welcome_ui :: proc(r: Rect) {
 	}
 }
 
-status_ui :: proc(r: Rect) {
+status_ui :: proc(r: Rect, note: bool) {
 	fill(r, theme.panel)
 	fill({r.x, r.y, r.w, 1}, theme.border)
 	x := r.x + 10
@@ -544,12 +571,13 @@ status_ui :: proc(r: Rect) {
 		if s.upstream != "" {
 			to_do := s.ahead + s.behind > 0
 			say := to_do ? fmt.tprintf("%s%s%s", s.behind > 0 ? fmt.tprintf("↓%d", s.behind) : "", s.ahead*s.behind > 0 ? " " : "", s.ahead > 0 ? fmt.tprintf("↑%d", s.ahead) : "") : "In sync"
-			x, hit = item(say, s.behind*s.ahead > 0 ? fmt.tprintf("%d to pull, %d to push", s.behind, s.ahead) : to_do ? fmt.tprintf("%d to %s", s.behind + s.ahead, s.ahead > 0 ? "push" : "pull") : "In sync", fmt.tprintf("Pull and Push %s", s.upstream), x, r, 90)
+			x, hit = item(say, s.behind*s.ahead > 0 ? fmt.tprintf("%d to pull, %d to push", s.behind, s.ahead) : to_do ? fmt.tprintf("%d to %s", s.behind + s.ahead, s.ahead > 0 ? "push" : "pull") : "In sync", fmt.tprintf("Sync Changes with %s", s.upstream), x, r, 90)
 			if hit do sync_now()
 		}
 	}
 	if app.op_running != "" do x = say(FONT_SMALL, fmt.tprintf("%s…", app.op_running), x + 7, r.y, r.h, theme.text)
 	else if b := active_buffer(); app.leave && b != nil && !b.binary do x = say(FONT_SMALL, "Tab leaves the text", x + 7, r.y, r.h, theme.text)
+	if note do x = say(FONT_SMALL, app.notice, x + 7, r.y, r.h, theme.bright)
 	if b := active_buffer(); b != nil && !b.binary {
 		line := line_at(b, b.cursor)
 		lo, hi := selection(b)
@@ -568,33 +596,34 @@ status_ui :: proc(r: Rect) {
 	}
 }
 
-notice_ui :: proc() {
-	lines := strings.split_lines(app.notice, context.temp_allocator)
-	if most := clamp(int(gfx.size.y*0.4/18), 3, 12); len(lines) > most { // what failed, and the end of what git said. Copy has it all
-		lines[len(lines) - most] = lines[0]
-		lines[len(lines) - most + 1] = "…"
-		lines = lines[len(lines) - most:]
-	}
+notice_ui :: proc(area: Rect) -> f32 { // at the bottom of the area. Returns its height
 	left: f32 = app.notice_bad ? 40 : 14
 	right: f32 = app.notice_bad ? 64 : 38
-	w: f32 = 200
-	for l in lines do w = max(w, text_width(FONT_UI, l) + left + right)
-	w = min(w, gfx.size.x - 40)
+	shown := app.notice[:app.notice_shown]
+	lines := make([dynamic]string, context.temp_allocator)
+	for l in strings.split_lines(shown, context.temp_allocator) do append(&lines, ..wrap(FONT_UI, l, area.w - left - right))
+	if most := clamp(int(area.h*0.4/18), 3, 12); len(lines) > most { // what failed, and the end of what git said. Copy has it all
+		cut := len(lines) - most
+		lines[cut] = lines[0]
+		lines[cut + 1] = "…"
+		remove_range(&lines, 0, cut)
+	}
 	h := f32(len(lines))*18 + 18
-	r := Rect{gfx.size.x - w - 16, gfx.size.y - STATUS_H - h - 14, w, h}
-	app.notice_at = r
-	floating(r)
+	r := Rect{area.x, area.y + area.h - h, area.w, h}
+	fill(r, theme.raised)
+	fill({r.x, r.y, r.w, 1}, theme.border)
 	if app.notice_bad {
-		fill({r.x, r.y + 8, 3, r.h - 16}, theme.deleted, 1)
+		fill({r.x, r.y, 3, r.h}, theme.deleted)
 		icon("exclamationmark.triangle.fill", {r.x + 12, r.y + 9, 18, 18}, theme.deleted, 12)
 		if icon_button(app.notice_copied ? "checkmark" : "doc.on.doc", app.notice_copied ? "Copied" : "Copy Message", {r.x + r.w - 58, r.y + 6, 24, 24}, 11) {
 			clipboard_set(app.notice)
 			app.notice_copied = true
 		}
 	}
-	add_item({r.x + left, r.y, r.w - left - right, r.h}, app.notice, .Label)
+	add_item({r.x + left, r.y, r.w - left - right, r.h}, shown, .Label)
 	for l, i in lines do text(app.notice_bad && i == 0 && len(lines) > 1 ? FONT_UI_BOLD : FONT_UI, l, r.x + left, r.y + 9 + f32(i)*18, 18, theme.bright, r.x + r.w - right + 4)
 	if icon_button("xmark", "Dismiss", {r.x + r.w - 31, r.y + 6, 24, 24}, 9, keys = "esc") do app.notice_until = time.tick_now()
+	return h
 }
 
 // --- code
@@ -669,7 +698,7 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 	}
 	crumbs := under(b.path, app.root) ? b.path[len(app.root) + 1:] : b.path
 	nice, _ := strings.replace_all(crumbs, "/", "  ›  ", context.temp_allocator)
-	say(FONT_SMALL, nice, r.x + 16, r.y, 22, theme.dim, r.x + r.w - 16, quiet = true)
+	say(FONT_SMALL, nice, r.x + 16, r.y, 22, theme.dim, r.x + r.w - 16, quiet = true, middle = true)
 	r.y += 22
 	r.h -= 22
 
@@ -700,7 +729,10 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 	pad: f32 // room above the first line, so that a match is never behind the panel
 	if app.find_open do pad = clamp(find_ui(r), 0, max(r.h - 4*gfx.line_h, 0)) // takes its clicks first, drawn again on top below
 	@(static) pad_was: f32
-	if pad > pad_was && b.scroll.y <= 0 do b.scroll.y = -pad // the panel opened over the first lines
+	if pad > pad_was && b.scroll.y <= 0 { // the panel opened over the first lines
+		room := int((r.w - min(f32(480), r.w - 24) - 16 - gutter_width(len(b.lines)))/gfx.cell)
+		for l in 0 ..< min(int(pad/gfx.line_h) + 1, len(b.lines)) do if s := line_string(b, l); col_of(s, len(s)) > room do b.scroll.y = -pad
+	}
 	pad_was = pad
 
 	old := push_clip(r); defer gfx.clip = old
@@ -788,13 +820,17 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 	for n in b.nest[:first] do depth += int(n)
 	bracket, partner := matching_bracket(b)
 
+	conflict := false // between versions of git, not with the disk
+	if r := repo_of(b.path); r != nil && r.status != nil do for c in r.status.changes do if is_conflict(c) && c.path == b.path[len(r.path) + 1:] do conflict = true
+
 	text_clip := Rect{tx - 2, r.y, r.x + r.w - tx + 2, r.h}
 	guide_indent := 0
 	for l in first ..= last {
 		y := r.y + f32(l)*lh - b.scroll.y
 		s := line_string(b, l)
 		start := b.lines[l]
-		if l == cur_line && focus && lo == hi do fill({r.x, y, r.w, lh}, theme.line)
+		if conflict && is_marker(s) do fill({r.x, y, r.w, lh}, theme.match)
+		else if l == cur_line && focus && lo == hi do fill({r.x, y, r.w, lh}, theme.line)
 		line_number(l + 1, tx - 18, y, l == cur_line ? theme.text : theme.faint)
 		saved := push_clip(text_clip)
 
@@ -947,12 +983,13 @@ button :: proc(label: string, r: Rect, enabled := true, keys := "", tip := "", p
 	add_item(r, label, tip = with_keys(tip, keys), off = !enabled, loc = loc)
 	h := enabled && hot(r)
 	down := h && input.down && app.drag == nil
-	if enabled && !plain do fill(r, down ? theme.button_down : h ? theme.button_hot : theme.button, 4)
+	if !enabled do fill(r, theme.hover, 4)
+	else if !plain do fill(r, down ? theme.primary_down : h ? theme.primary_hot : theme.primary, 4)
 	else {
 		if h do fill(r, down ? theme.line : theme.selected, 4)
-		outline(r, enabled ? theme.outline : theme.border, 4, 1)
+		outline(r, theme.outline, 4, 1)
 	}
-	text(FONT_UI, label, r.x + max((r.w - text_width(FONT_UI, label))*0.5, 4), r.y, r.h, enabled ? theme.bright : theme.dim, r.x + r.w - 2)
+	text(FONT_UI, label, r.x + max((r.w - text_width(FONT_UI, label))*0.5, 4), r.y, r.h, !enabled ? theme.dim : plain ? theme.bright : theme.on_primary, r.x + r.w - 2)
 	return enabled && clicked(r)
 }
 
@@ -997,7 +1034,7 @@ find_ui :: proc(r: Rect, draw := false) -> f32 { // the height it covers
 	floating(p)
 	fw := narrow ? p.w - 16 : p.w - 204
 	field_ui(&app.find, {p.x + 8, p.y + 7, fw, 26}, .Find, "Find")
-	field_ui(&app.replace, {p.x + 8, narrow ? p.y + 68 : p.y + 37, fw, 26}, .Replace, "Replace")
+	field_ui(&app.replace, {p.x + 8, narrow ? p.y + 68 : p.y + 37, fw, 26}, .Replace, "Replace with")
 	x := narrow ? p.x + 14 : p.x + fw + 16
 	top := narrow ? p.y + 38 : p.y + 8 // of the arrows
 	low := narrow ? p.y + 101 : p.y + 38
@@ -1115,7 +1152,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 	half_of :: proc(w: f32) -> f32 {
 		return math.floor(clamp(w*(app.diff_split > 0 ? app.diff_split : 0.5), min(150, w*0.5), max(w - 150, w*0.5)))
 	}
-	on_split := !stacked && drag_split(r, half_of(r.w), &app.diff_split, false)
+	on_split := !stacked && drag_split(r, half_of(r.w), &app.diff_split, false, "Old and New Side")
 	half := stacked ? 0 : half_of(r.w)
 	room := [2]f32{(stacked ? r.w - bar : half) - gutter, r.w - half - bar - gutter} // of the text
 	first := clamp(int(d.scroll.y/lh), 0, max(len(d.rows) - 1, 0))
@@ -1553,7 +1590,7 @@ git_ui :: proc(r: Rect) {
 	y := r.y + 30
 	lines := clamp(len(app.commit.lines), 1, 8)
 	fh := f32(lines)*18 + 10
-	field_ui(&app.commit, {r.x + 10, y, r.w - 20, fh}, .Commit, app.multi ? fmt.tprintf("Message (⌘↩ to commit %s)", app.git.name) : fmt.tprintf("Message (⌘↩ to commit on “%s”)", st.branch))
+	field_ui(&app.commit, {r.x + 10, y, r.w - 20, fh}, .Commit, st.joining != .No ? "Message (empty keeps the one git has)" : app.multi ? fmt.tprintf("Message (⌘↩ to commit %s)", app.git.name) : fmt.tprintf("Message (⌘↩ to commit on “%s”)", st.branch))
 	y += fh + 8
 
 	// Every repository with changes, in a fixed order. Doing something in one makes it the current one.
@@ -1569,12 +1606,18 @@ git_ui :: proc(r: Rect) {
 	idle := app.op_running == ""
 	switch {
 	case !idle && app.op_running != "Fetch": button(fmt.tprintf("%s…", app.op_running), br, false)
+	case slice.any_of_proc(st.changes[:], is_conflict):
+		n := 0
+		for c in st.changes do if is_conflict(c) do n += 1
+		if button(n == 1 ? "Resolve Conflict" : fmt.tprintf("Resolve %d Conflicts", n), br, tip = "Edit the file, then stage it") do commit_now()
+	case st.joining != .No:
+		if button(st.joining == .Merge ? "Finish Merge" : "Continue Rebase", br, idle, "⌘↩") do commit_now()
 	case len(st.changes) > 0:
 		staged := count_groups(app.git)[0] > 0
 		if button(staged ? "Commit Staged" : "Commit All", br, idle, "⌘↩", staged ? "Commit what is staged" : "Nothing is staged, so every change is committed") do commit_now()
 	case st.upstream == "" && st.branch != "" && app.git.log != nil && !strings.contains(st.branch, " "): if button("Publish Branch", br, idle, tip = "Push to origin and track it") do sync_now()
 	case st.ahead + st.behind > 0:
-		if button(fmt.tprintf("Sync Changes  %s%s", st.behind > 0 ? fmt.tprintf("↓%d ", st.behind) : "", st.ahead > 0 ? fmt.tprintf("↑%d", st.ahead) : ""), br, idle, tip = st.behind > 0 ? "Pull, then push" : "Push") do sync_now()
+		if button(fmt.tprintf("Sync Changes  %s%s", st.behind > 0 ? fmt.tprintf("↓%d ", st.behind) : "", st.ahead > 0 ? fmt.tprintf("↑%d", st.ahead) : ""), br, idle, tip = "Pull, then push") do sync_now()
 	case: button(app.multi ? fmt.tprintf("No Changes in %s", app.git.name) : "Nothing to Commit", br, false)
 	}
 	y += 36
@@ -1604,7 +1647,7 @@ git_ui :: proc(r: Rect) {
 		if content == 0 do return 0
 		return app.git_split > 0 ? clamp(app.git_split*left - 6, ROW_H*2, max(left - 33 - ROW_H*3, ROW_H*2)) : min(content, left*0.5)
 	}
-	on_split := rows > 0 && drag_split({r.x, y, r.w, left}, list_h(left, content) + 6, &app.git_split, true)
+	on_split := rows > 0 && drag_split({r.x, y, r.w, left}, list_h(left, content) + 6, &app.git_split, true, "Changes and Graph")
 	list := Rect{r.x, y, r.w, list_h(left, content)}
 	app.git_list_h = list.h
 	if rows > 0 {
@@ -1628,8 +1671,8 @@ git_ui :: proc(r: Rect) {
 				fill(hr, current || row_hot(hr) ? theme.selected : theme.hover)
 				fold := Rect{hr.x + 4, hr.y, 18, hr.h}
 				icon(repo.folded ? "chevron.right" : "chevron.down", fold, theme.dim, 9)
-				cx := hr.x + hr.w - 18 - text_width(FONT_SMALL, count)
-				text(FONT_SMALL, count, cx, hr.y, hr.h, mark_color('M', theme.dim))
+				cx := repo.folded ? hr.x + hr.w - 18 - text_width(FONT_SMALL, count) : hr.x + hr.w - 10
+				if repo.folded do text(FONT_SMALL, count, cx, hr.y, hr.h, mark_color('M', theme.dim))
 				end := text(FONT_UI_BOLD, repo.name, hr.x + 24, hr.y, hr.h, current ? theme.bright : theme.text, cx - 8)
 				if end + 24 < cx do text(FONT_SMALL, repo.status.branch, end + 8, hr.y, hr.h, theme.dim, cx - 8)
 				if row_clicked(hr) {
@@ -1645,7 +1688,7 @@ git_ui :: proc(r: Rect) {
 				title := group == 0 ? "Staged Changes" : "Changes"
 				it := add_item(hr, fmt.tprintf("%s, %d", title, count), .Row)
 				it.level = app.multi ? 1 : 0
-				text(FONT_UI, title, hr.x + 12, hr.y, hr.h, theme.dim)
+				text(app.multi ? FONT_UI : FONT_UI_BOLD, title, hr.x + 12, hr.y, hr.h, app.multi ? theme.dim : theme.text) // below a name in bold
 				n := fmt.tprint(count)
 				nw := text_width(FONT_SMALL, n)
 				fill({hr.x + hr.w - 23 - nw, hr.y + 3, nw + 10, 16}, theme.selected, 8)
@@ -1752,6 +1795,10 @@ graph_ui :: proc(r: Rect) {
 		refresh_git(app.git)
 	}
 	STEP :: 11
+	lanes: u32 // subjects line up, but only up to the fourth lane
+	for c in app.git.log.commits do lanes |= c.up | c.down
+	common := 0
+	for i in 0 ..< 4 do if lanes & (1 << uint(i)) != 0 do common = i
 	lane_x :: proc(r: Rect, lane: int) -> f32 {return r.x + 16 + f32(lane)*STEP}
 	y := r.y - app.log_scroll
 	i := above
@@ -1763,7 +1810,7 @@ graph_ui :: proc(r: Rect) {
 		i += 1 + files
 		if y < r.y - margin do continue
 		if rr.y > r.y + r.h + margin do break
-		it := add_item(rr, c.subject, .Row, tip = fmt.tprintf("%s   %s, %s", short_hash(c.hash), c.author, c.when_))
+		it := add_item(rr, fmt.tprintf("%s, %s, %s", c.subject, c.author, c.when_), .Row, tip = fmt.tprintf("%s   %s, %s%s%s", short_hash(c.hash), c.author, c.when_, c.refs == "" ? "" : "   ", c.refs))
 		it.fold = c.open ? .Open : .Closed
 		row_menu(it, rr, .Commit, "", c.hash)
 		if row_hot(rr) do fill(rr, theme.hover)
@@ -1789,18 +1836,29 @@ graph_ui :: proc(r: Rect) {
 		fill({cx - size*0.5, mid - size*0.5, size, size}, color, size*0.5)
 		if is_head do fill({cx - 3, mid - 3, 6, 6}, theme.panel, 3)
 
-		x := lane_x(r, width) + 14
+		x := lane_x(r, max(width, common)) + 14
 		right := r.x + r.w - 12
 		refs := strings.split(c.refs, ", ", context.temp_allocator)
 		pills: f32
+		more := 0
 		names := make([dynamic]string, context.temp_allocator)
 		if c.refs != "" do for ref in refs {
 			name := strings.trim_prefix(strings.trim_prefix(ref, "HEAD -> "), "tag: ")
-			if strings.has_suffix(name, "/HEAD") || len(names) == 3 do continue
+			if strings.has_suffix(name, "/HEAD") do continue
+			w := min(text_width(FONT_SMALL, name), 130) + 16
+			if len(names) == 3 || len(names) > 0 && pills + w > (right - x)*0.6 {
+				more += 1
+				continue
+			}
 			append(&names, name)
-			pills += min(text_width(FONT_SMALL, name), 130) + 16
+			pills += w
 		}
 		pills = min(pills, (right - x)*0.6)
+		more_s := fmt.tprintf("+%d", more)
+		if more > 0 {
+			right -= text_width(FONT_SMALL, more_s) + 2
+			text(FONT_SMALL, more_s, right + 2, rr.y, rr.h, theme.dim)
+		}
 		text(FONT_UI, c.subject, x, rr.y, rr.h, is_head ? theme.bright : theme.text, right - pills - 4)
 		px := right - pills
 		for name in names {
@@ -1857,7 +1915,7 @@ palette_ui :: proc() {
 			note = b == nil ? "No file is open" : len(typed) == 1 ? fmt.tprintf("Type a line from 1 to %d", len(b.lines)) : fmt.tprintf("Go to line %d", clamp(parse_uint(typed[1:]), 1, len(b.lines)))
 		} else if app.files == nil && app.root != "" do note = "Listing files…"
 		else do note = app.root == "" ? "No folder is open" : "No matching files"
-	case .Repos: hint, note = "Switch to a repository", typed == "" ? "This is the only repository" : "No matching repositories"
+	case .Repos: hint, note = "Switch to a repository", "No matching repositories"
 	case .Branches: hint, note = "Switch to a branch, or type a new name", app.branches == nil ? "Listing branches…" : "No other branches"
 	case .New_File: hint = fmt.tprintf("New file in %s", base_name(app.pal_path))
 	case .New_Folder: hint = fmt.tprintf("New folder in %s", base_name(app.pal_path))
@@ -1893,6 +1951,7 @@ palette_ui :: proc() {
 				if name > 0 do marked_text(FONT_SMALL, label[:name - 1], at[:], end + 10, rr, theme.dim, theme.accent, right)
 			case .Repos:
 				if s := item.repo.status; s != nil do more = len(s.changes) == 0 ? s.branch : fmt.tprintf("%s, %d changed", s.branch, len(s.changes))
+				if item.repo == app.git do more = more == "" ? "current" : fmt.tprintf("%s, current", more)
 			case .Branches:
 				if item.create do label = fmt.tprintf("Create branch “%s”", item.label)
 				else if app.git.status != nil && item.label == app.git.status.branch do more = "current"
@@ -1933,7 +1992,7 @@ marks_of :: proc(needle, label: string) -> (at: [1024]bool) {
 }
 
 marked_text :: proc(font: Font_Id, s: string, at: []bool, x: f32, r: Rect, color, mark: Color, right: f32) -> f32 {
-	if text_width(font, s) > right - x || len(s) > len(at) do return text(font, s, x, r.y, r.h, color, right)
+	if text_width(font, s) > right - x || len(s) > len(at) do return text(font, s, x, r.y, r.h, color, right, middle = true)
 	x := x
 	for i := 0; i < len(s); {
 		end := i + 1

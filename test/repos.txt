@@ -14,13 +14,13 @@ expect-state changes=0 ahead=0 hits=0 notice=
 
 # ⌘R: the last used first, then those with changes; return goes back and forth, tabs stay
 key cmd+r
-expect-list shop-api site
+expect-list shop shop-api site
 key enter
 wait
 expect-repo shop-api
 expect-tab README.md
 key cmd+r
-expect-list shop site
+expect-list shop-api shop site
 type sit
 wait
 expect-list site
@@ -152,7 +152,7 @@ restart
 wait
 expect-repo site
 key cmd+r
-expect-list shop-api shop
+expect-list site shop-api shop
 key esc
 
 # repositories that come and go

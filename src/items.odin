@@ -8,7 +8,7 @@ import "core:hash"
 import "core:math"
 import "core:time"
 
-Role :: enum u8 {Button, Toggle, Tab, Row, Field, Text, Label}
+Role :: enum u8 {Button, Toggle, Tab, Row, Field, Text, Label, Splitter}
 Fold :: enum u8 {None, Open, Closed}
 Item :: struct {
 	r:          Rect,    // the visible part
@@ -19,7 +19,7 @@ Item :: struct {
 	quiet:      bool,    // a label that is not read out when it appears
 	menu:       bool,    // has one on the right button
 	fold:       Fold,
-	level:      int,
+	level:      int,     // of a row in its tree, or where a divider is, in percent
 	away:       bool,    // a row out of view, only there for VoiceOver
 	row:        int,     // in the list of the sidebar, also for the buttons on a row; -1 elsewhere, -2 and down in the palette
 	focus:      Focus,   // of a field

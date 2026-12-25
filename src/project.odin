@@ -156,7 +156,12 @@ op_env :: proc() -> []string {
 		a, b := strings.last_index(s, "<<"), strings.last_index(s, ">>")
 		if a >= 0 && b > a do jobs.login_path = strings.clone(s[a + 2:b], runtime.heap_allocator())
 	}
-	for e in env do if !(jobs.login_path != "" && strings.has_prefix(e, "PATH=")) do append(&out, e)
+	ours := []string{"GIT_TERMINAL_PROMPT=", "GIT_OPTIONAL_LOCKS=", "GIT_LITERAL_PATHSPECS=", "GIT_EDITOR=", "GIT_SEQUENCE_EDITOR=", "PATH="}
+	if jobs.login_path == "" do ours = ours[:len(ours) - 1]
+	outer: for e in env { // of two with the same name, git would take the first
+		for name in ours do if strings.has_prefix(e, name) do continue outer
+		append(&out, e)
+	}
 	if jobs.login_path != "" do append(&out, strings.concatenate({"PATH=", jobs.login_path}))
 	append(&out, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1", "GIT_EDITOR=true")
 	return out[:]

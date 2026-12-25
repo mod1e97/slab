@@ -160,6 +160,22 @@ diff_tell :: proc(d: ^Diff) {
 	}
 }
 
+// And back: VoiceOver moved its cursor.
+diff_heard :: proc(d: ^Diff) {
+	b := &d.spoken
+	at, on: [2]int // of the anchor and the cursor, and their sides
+	for p, i in ([2]int{b.anchor, b.cursor}) {
+		line := line_index(b.lines[:], p)
+		end := line + 1 < len(b.lines) ? b.lines[line + 1] : len(b.text)
+		for h, side in d.heard do for from, n in h do if from >= b.lines[line] && from < end {
+			at[i], on[i] = d.side[side].lines[n] + max(p - from, 0), side // before it is "Added: "
+		}
+	}
+	d.picked, d.cursor = on[1], at[1]
+	d.anchor = on[0] == on[1] ? at[0] : at[1] // only one side has a selection
+	d.follow = true
+}
+
 side_line :: proc(s: ^Diff_Side, i: int) -> string {
 	end := i + 1 < len(s.lines) ? s.lines[i + 1] : len(s.text)
 	if end > s.lines[i] && s.text[end - 1] == '\n' do end -= 1 // the last line may not have one

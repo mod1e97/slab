@@ -156,7 +156,7 @@ access_classes :: proc() {
 			switch name {
 			case "accessibilityPerformPress": return it.role != .Label && it.role != .Splitter
 			case "setAccessibilityFocused:": return it.role != .Label
-			case "accessibilityPerformIncrement", "accessibilityPerformDecrement": return it.role == .Splitter
+			case "accessibilityPerformIncrement", "accessibilityPerformDecrement", "accessibilityOrientation", "accessibilityMinValue", "accessibilityMaxValue": return it.role == .Splitter
 			case "accessibilityPerformShowMenu": return it.menu
 			case "isAccessibilityDisclosed", "setAccessibilityDisclosed:": return it.fold != .None
 			case "accessibilityDisclosureLevel", "accessibilityIndex", "isAccessibilitySelected": return it.role == .Row
@@ -237,6 +237,13 @@ access_classes :: proc() {
 			}
 			return nil
 		}), "@@:")
+		add(cls, "accessibilityMinValue", rawptr(proc "c" (self: id, cmd: SEL) -> id {return id(NS.Number.numberWithInt(0))}), "@@:")
+		add(cls, "accessibilityMaxValue", rawptr(proc "c" (self: id, cmd: SEL) -> id {return id(NS.Number.numberWithInt(100))}), "@@:")
+		add(cls, "accessibilityOrientation", rawptr(proc "c" (self: id, cmd: SEL) -> int {
+			context = win.ctx
+			it := access_item(self)
+			return it == nil || it.role != .Splitter ? 0 : it.r.h > it.r.w ? 1 : 2 // vertical, horizontal
+		}), "q@:")
 		add(cls, "accessibilityHelp", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.String {
 			context = win.ctx
 			it := access_item(self)
@@ -425,6 +432,7 @@ access_classes :: proc() {
 			b.goal = -1
 			b.group += 1
 			b.reveal = true
+			if d := active_diff(); d != nil && b == &d.spoken do diff_heard(d)
 			access_changed()
 		}), "v@:" + RANGE)
 		add(cls, "accessibilityInsertionPointLineNumber", rawptr(proc "c" (self: id, cmd: SEL) -> int {
@@ -544,7 +552,7 @@ access_tick :: proc() {
 	if it := focused_item(); it != nil {
 		obj := access_object(it.id, it.role)
 		cursor: [2]int
-		size: int
+		size := it.role == .Splitter ? it.level : int(it.on)
 		if it.buf != nil do cursor, size = {it.buf.anchor, it.buf.cursor}, len(it.buf.text)
 		if it.id != access.focus do access_post(obj, NS.AccessibilityFocusedUIElementChangedNotification)
 		else {

@@ -1172,7 +1172,7 @@ handle_key :: proc(k: Key) -> bool {
 		return true
 	case 'r':
 		if app.multi do open_palette(.Repos)
-		else do notify("Open a folder with several repositories in it to switch between them.")
+		else do notify("Open a folder with several repositories in it to switch between them")
 		return true
 	case 's':
 		if b != nil do buffer_save(b)

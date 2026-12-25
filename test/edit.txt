@@ -156,7 +156,7 @@ key cmd+a
 type z
 key cmd+s
 wait
-expect-item Label Not saved: permission denied.
+expect-item Label Not saved: permission denied
 sh chmod u+w c.ts
 key cmd+s
 wait

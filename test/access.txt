@@ -65,6 +65,8 @@ wait
 expect-said AXFocusedUIElementChanged
 access-select 230 0
 expect-line 9 211 230+0 Added: 	async run(limit = 25): Promise<void> {
+access-select 229 5
+expect-sel limit
 access-focus src/app.ts, modified
 expect-focus Row src/app.ts, modified
 expect-access AXButton Stage app.ts +press
@@ -104,7 +106,9 @@ wait
 expect-access AXSplitter Sidebar Edge 66 +more
 access-focus Sidebar Edge
 expect-focus Splitter Sidebar Edge
+expect-said AXFocusedUIElementChanged
 key left 2
+expect-said AXValueChanged
 expect-access AXSplitter Sidebar Edge 63 +more
 access-less Sidebar Edge
 expect-access AXSplitter Sidebar Edge 61 +more

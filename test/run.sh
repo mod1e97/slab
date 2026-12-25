@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds a debug version and runs the scripts next to this file, in parallel.
 cd "$(dirname "$0")/.." && ./build.sh debug || exit 1
+export GIT_EDITOR=false GIT_SEQUENCE_EDITOR=false # the app has to bring its own
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 all="edit keys access git conflicts files replace repos changes nested"
 for t in $all; do (

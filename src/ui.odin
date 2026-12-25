@@ -477,8 +477,9 @@ tabs_ui :: proc(r: Rect) {
 		if repo := tab_repo(t); repo != "" do text(FONT_SMALL, repo, end + 8, tr.y, tr.h, theme.dim)
 		cr := Rect{tr.x + tr.w - 29, tr.y + 6, 24, 24}
 		dot := dirty && !hot(cr) // until the cross is wanted
-		if dot && !on && !hot(tr) do icon("circle.fill", cr, theme.dim, 8)
-		else if on || hot(tr) {
+		cross := on || hot(tr) || access.on
+		if dot && !cross do icon("circle.fill", cr, theme.dim, 8)
+		else if cross {
 			if icon_button(dot ? "circle.fill" : "xmark", fmt.tprintf("Close %s", base_name(path)), cr, dot ? 8 : 9, keys = on ? "⌘W" : "") {
 				close = i
 				continue
@@ -702,7 +703,7 @@ wrap :: proc(font: Font_Id, s: string, w: f32) -> []string {
 editor_ui :: proc(b: ^Buffer, r: Rect) {
 	r := r
 	if b.binary {
-		s := "This is a binary file, so it is not shown."
+		s := "This is a binary file, so it is not shown"
 		say(FONT_UI, s, r.x + (r.w - text_width(FONT_UI, s))*0.5, r.y, r.h, theme.dim)
 		return
 	}
@@ -714,7 +715,7 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 
 	add_item(r, base_name(b.path), .Text).buf = b
 	if b.conflict || b.save_error != nil {
-		why := b.conflict ? "This file changed on disk while you were editing it." : fmt.tprintf("Not saved: %s.", error_text(b.save_error))
+		why := b.conflict ? "This file changed on disk while you were editing it" : fmt.tprintf("Not saved: %s", error_text(b.save_error))
 		color := b.conflict ? theme.modified : theme.deleted
 		buttons: f32 = b.conflict ? 266 : 98
 		lines := wrap(FONT_UI, why, r.w - 46)
@@ -740,7 +741,7 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 	if app.find_open do pad = clamp(find_ui(r), 0, max(r.h - 4*gfx.line_h, 0)) // takes its clicks first, drawn again on top below
 	@(static) pad_was: f32
 	if pad > pad_was && b.scroll.y <= 0 { // the panel opened over the first lines
-		room := int((r.w - min(f32(480), r.w - 24) - 16 - gutter_width(len(b.lines)))/gfx.cell)
+		room := int((r.w - min(f32(480), r.w - 32) - 16 - gutter_width(len(b.lines)))/gfx.cell)
 		for l in 0 ..< min(int(pad/gfx.line_h) + 1, len(b.lines)) do if s := line_string(b, l); col_of(s, len(s)) > room do b.scroll.y = -pad
 	}
 	pad_was = pad
@@ -842,7 +843,7 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 		marker := conflict && is_marker(s)
 		if marker do fill({r.x, y, r.w, lh}, theme.button)
 		else if l == cur_line && focus && lo == hi do fill({r.x, y, r.w, lh}, theme.line)
-		line_number(l + 1, tx - 18, y, l == cur_line ? theme.text : theme.faint)
+		line_number(l + 1, tx - 18, y, l == cur_line ? theme.text : marker ? theme.dim : theme.faint)
 		saved := push_clip(text_clip)
 
 		// indentation guides continue through blank lines
@@ -1028,10 +1029,10 @@ row_menu :: proc(it: ^Item, r: Rect, menu: Menu, dir, name: string) {
 }
 
 find_ui :: proc(r: Rect, draw := false) -> f32 { // the height it covers
-	w := min(f32(480), r.w - 24)
+	d := active_diff() // which can't be changed, so there is nothing to replace, and has the panel above it
+	w := min(f32(480), r.w - (d != nil ? 12 : 32))
 	narrow := w < 380 // the buttons go below the fields
-	d := active_diff() // which can't be changed, so there is nothing to replace
-	p := Rect{r.x + r.w - w - 16, r.y + 6, w, narrow ? d != nil ? 70 : 132 : d != nil ? 40 : 70}
+	p := Rect{r.x + r.w - w - (d != nil ? 4 : 16), d != nil ? r.y : r.y + 6, w, narrow ? d != nil ? 70 : 132 : d != nil ? 40 : 70}
 	if d != nil && app.focus == .Replace do app.focus = .Find
 	saved := input
 	quads, known := gfx.quad_count, len(items)
@@ -1045,7 +1046,8 @@ find_ui :: proc(r: Rect, draw := false) -> f32 { // the height it covers
 		}
 	}
 	if draw && inside(p, input.mouse) do win.cursor = .Arrow
-	floating(p)
+	if d != nil do fill({r.x, r.y, r.w, p.h}, theme.panel)
+	else do floating(p)
 	fw := narrow ? p.w - 16 : p.w - 204
 	field_ui(&app.find, {p.x + 8, p.y + 7, fw, 26}, .Find, "Find")
 	if d == nil do field_ui(&app.replace, {p.x + 8, narrow ? p.y + 68 : p.y + 37, fw, 26}, .Replace, "Replace with")
@@ -1091,7 +1093,7 @@ find_ui :: proc(r: Rect, draw := false) -> f32 { // the height it covers
 		app.find_open = false
 		app.focus = .Editor
 	}
-	return p.h + 6
+	return p.h + (d != nil ? 1 : 6)
 }
 
 // --- diff: both sides next to each other, or stacked where they don't fit
@@ -1123,14 +1125,14 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 		return
 	}
 	if d.binary {
-		s := "This is a binary file, so it is not shown."
+		s := "This is a binary file, so it is not shown"
 		say(FONT_UI, s, r.x + (r.w - text_width(FONT_UI, s))*0.5, r.y, r.h, theme.dim)
 		if open do open_file(strings.clone(d.path, context.temp_allocator))
 		return
 	}
 	if app.find_open {
 		find_ui(r)
-		h := find_ui(r, draw = true) + 6 // room of its own, since the first lines can't be scrolled below it
+		h := find_ui(r, draw = true)
 		r.y += h
 		r.h -= h
 		fill({r.x, r.y - 1, r.w, 1}, theme.border)
@@ -1509,6 +1511,7 @@ search_ui :: proc(r: Rect) {
 		if app.multi do info = fmt.tprintf("%s in %s", info, len(app.results.names) > 0 ? "all repositories" : base_name(app.results.repo))
 	}
 	for at := strings.last_index(info, " in "); at > 0 && text_width(FONT_SMALL, info) > r.w - 122; at = strings.last_index(info, " in ") do info = info[:at] // in a narrow sidebar
+	if at := strings.index(info, " match"); at > 0 && text_width(FONT_SMALL, info) > r.w - 122 do info = info[:at]
 	if app.searching && app.results == nil do info = "Searching…"
 	if app.op_running == "Replace" do info = "Replacing…"
 	say(FONT_SMALL, info, r.x + 12, r.y + 94, 24, theme.dim, r.x + r.w - (app.results != nil && app.results.hit_count > 0 ? 110 : 10))

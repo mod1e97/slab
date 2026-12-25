@@ -38,6 +38,7 @@ for name, strong in (("DARK", 0), ("LIGHT", 0), ("DARK", 1), ("LIGHT", 1)):
         ("on_primary", [one["on_primary"]], [one[k] for k in ("primary", "primary_hot", "primary_down")], 4.5),
         ("deleted in a field", [one["deleted"]], [one["field"]], 4.5),
         ("faint", [one["faint"]], rows + [one["editor"], one["field"], one["line"]], 4.5),
+        ("dim on a conflict marker", [one["dim"]], [one["button"]], 4.5),
         ("outline", [one["outline"]], [one["panel"], one["field"]], 3),
         ("accent", [one["accent"]], rows + [one["editor"]], 4.5),
         ("hue", hues, rows + [one["editor"], one["raised"]], 4.5),

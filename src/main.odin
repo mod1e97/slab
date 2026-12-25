@@ -7,6 +7,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -226,6 +227,7 @@ confirm :: proc(title, detail, action: string, lost := false) -> bool {
 	if lost {
 		yes->setKeyEquivalent(NS.AT("\x7f")) // what ⌫ sends; \x08 never matches
 		yes->setKeyEquivalentModifierMask({.Command})
+		intrinsics.objc_send(nil, yes, "setHasDestructiveAction:", bool(true))
 	}
 	a->addButtonWithTitle(NS.AT("Cancel"))
 	input.down = false
@@ -335,6 +337,14 @@ make_view_class :: proc() -> ObjC.Class {
 		if item->action() == intrinsics.objc_find_selector("menuCommand:") {
 			c := Command(item->tag())
 			if c == .Match_Case do item->setState(app.match_case ? 1 : 0)
+			if st := app.git.status; st != nil && st.joining != .No {
+				merge := st.joining == .Merge
+				if c == .Commit do item->setTitle(slice.any_of_proc(st.changes[:], is_conflict) ? NS.AT("Resolve Conflicts") : merge ? NS.AT("Finish Merge") : NS.AT("Continue Rebase"))
+				if c == .Abort do item->setTitle(merge ? NS.AT("Abort Merge…") : NS.AT("Abort Rebase…"))
+			} else {
+				if c == .Commit do item->setTitle(NS.AT("Commit"))
+				if c == .Abort do item->setTitle(NS.AT("Abort Merge or Rebase…"))
+			}
 			return command(c, run = false)
 		}
 		k := menu_keys[item->tag()]
@@ -343,6 +353,7 @@ make_view_class :: proc() -> ObjC.Class {
 			if .Shift in k.mods do item->setTitle(diff ? NS.AT("Previous Change") : NS.AT("Find Previous"))
 			else do item->setTitle(diff ? NS.AT("Next Change") : NS.AT("Find Next"))
 		}
+		if k.r == 'f' && .Shift not_in k.mods do item->setTitle(active_diff() != nil ? NS.AT("Find in Diff") : NS.AT("Find in File"))
 		if k.r == 'w' do item->setTitle(len(app.tabs) > 0 ? NS.AT("Close Tab") : NS.AT("Close Window"))
 		if k.r == 'b' do item->setTitle(app.side_hidden ? NS.AT("Show Sidebar") : NS.AT("Hide Sidebar"))
 		return key_applies(k)

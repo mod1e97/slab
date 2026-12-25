@@ -40,6 +40,40 @@ view git
 wait
 dclick -100 361
 expect-splits 0.00 0.35
+# one above the other when asked, also after a restart
+changes src/app.ts
+wait
+expect-access AXCheckBox Side by Side on +press
+access-press Side by Side
+wait
+expect-access AXCheckBox Side by Side +press
+restart
+view git
+wait
+changes src/app.ts
+wait
+expect-access AXCheckBox Side by Side +press
+access-press Side by Side
+wait
+expect-access AXCheckBox Side by Side on +press
+# next to each other in a narrow window too
+size 900 800
+wait
+expect-access AXCheckBox Side by Side +press
+access-press Side by Side
+wait
+expect-access AXCheckBox Side by Side on +press
+access-press Side by Side
+wait
+size 1600 800
+
+# with the list folded the line is higher than it can be moved: up leaves it there
+access-press Changes, 3
+wait
+access-less Changes and Graph
+expect-splits 0.00 0.35
+access-press Changes, 3
+wait
 
 # project search skips ignored files
 view search

@@ -46,6 +46,7 @@ Needs macOS 14 or later (only tried on Apple silicon), [Odin](https://odin-lang.
 Every command but ⌘1–9 is also in the menu bar.
 
 A diff shows both sides next to each other, or the removed lines above the added ones where the window is too narrow for that.
+The button at its top changes that.
 In a diff the arrows scroll. The text of either side can be selected and copied, with the mouse or with ⇧ and the arrows;
 ⌘← and ⌘→ go to a side. ↩ opens the file.
 

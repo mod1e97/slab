@@ -53,6 +53,7 @@ app: struct {
 	side_hidden:  bool,
 	git_split:    f32, // share of the git panel for the changes above the graph; 0 fits the list
 	diff_split:   f32, // share of a diff for the old side; 0 is half
+	diff_as:      enum {Fit, Halves, Stacked}, // Fit is halves when there is room for them
 	focus:        Focus,
 	caret:        Rect, // of the focused text, for input methods
 	by_key:       bool, // the last thing used was the keyboard and not the mouse
@@ -923,7 +924,7 @@ commit_now :: proc() {
 	if join != .No { // git has a message for these
 		ops := make([dynamic][]string, context.temp_allocator)
 		if !staged do append(&ops, []string{"add", "-A"})
-		if msg != "" do append(&ops, []string{"commit", "-m", msg})
+		if msg != "" && (join == .Merge || len(app.git.status.changes) > 0) do append(&ops, []string{"commit", "-m", msg}) // a rebase skips a commit with nothing left in it
 		else if join == .Merge do append(&ops, []string{"commit", "--no-edit", "--cleanup=strip"})
 		if join == .Rebase do append(&ops, []string{"rebase", "--continue"})
 		git_op(app.git, join == .Merge ? "Finish Merge" : "Continue Rebase", ..ops[:])
@@ -995,7 +996,7 @@ command :: proc(c: Command, run := true) -> (ok: bool) {
 		b := active_buffer()
 		if ok = app.find_open && b != nil && !b.binary && len(app.find.text) > 0; ok && run do replace_one(c == .Replace_All)
 	case .Replace_In_Files:
-		if ok = app.view == .Search && can_replace(); ok && run do ask_replace_all()
+		if ok = app.view == .Search && !app.side_hidden && can_replace(); ok && run do ask_replace_all()
 	case .Match_Case:
 		if ok = app.find_open || app.view == .Search && !app.side_hidden; ok && run {
 			app.match_case = !app.match_case
@@ -1029,7 +1030,7 @@ command :: proc(c: Command, run := true) -> (ok: bool) {
 			refresh_git(app.git)
 		}
 	case .Collapse_All:
-		if ok = app.view == .Files && len(app.expanded) > 0; ok && run {
+		if ok = app.view == .Files && !app.side_hidden && len(app.expanded) > 0; ok && run {
 			for k in app.expanded do delete(k)
 			clear(&app.expanded)
 			tree_build()

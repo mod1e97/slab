@@ -111,6 +111,26 @@ wait
 expect-item Button Branch main
 expect-file b.txt ours\n
 
+# a message for a commit that has nothing left in it does not stop the rebase
+sync
+wait
+sh git checkout -q --ours b.txt; git add b.txt
+wait
+expect-item Button Continue Rebase
+message Theirs after all
+commit
+wait
+# on to the next commit
+expect-said Both sides changed the same files\nResolve those marked with C and stage them to go on.
+expect-item Button Resolve Conflict
+sh git checkout -q --ours b.txt; git add b.txt
+wait
+message Theirs after all
+commit
+wait
+expect-item Button Branch main
+expect-state changes=0 ahead=1 hits=0 notice=
+
 # one side deleted what the other changed: said from where the user stands, also in a rebase, which git sees the other way round
 sh git fetch -q; git reset -q --hard origin/main; cd ../other; git pull -q; git rm -q b.txt; echo theirs again > a.txt; git commit -qam "Delete b"; git push -q
 sh echo mine again > b.txt; git rm -q a.txt; git commit -qam "Delete a"

@@ -98,7 +98,7 @@ theme_set :: proc(dark, contrast: bool) {
 	}
 	for c in ([]^Color{&t.text, &t.dim, &t.faint, &t.outline, &t.accent}) do more(c, t.bright, MORE)
 	t.diff, t.strong = t.diff_strong, true
-	for c in ([]^Color{&t.added, &t.modified, &t.deleted}) do more(c, t.bright)
+	for c in ([]^Color{&t.added, &t.modified, &t.deleted}) do more(c, t.bright, dark ? MORE_DARK : MORE_HUE)
 	for c in ([]^Color{&t.primary, &t.primary_hot, &t.primary_down}) do more(c, {0, 0, 0, 255}, 0.25)
 	t.on_primary = {255, 255, 255, 255}
 	for &c in t.hue do more(&c, t.bright)
@@ -244,7 +244,7 @@ scroll_in :: proc(r: Rect, value: ^f32, content: f32, across := false) {
 divider :: proc(edge: Rect, label: string, pos, size, lo, hi: f32, loc := #caller_location) -> (by: f32, on: bool) {
 	it := add_item(edge, label, .Splitter, loc = loc)
 	on = app.focus == .Control && app.control == it.id && it.id != 0
-	if on && app.nudge != 0 do by = clamp(pos + app.nudge, lo, hi) - pos
+	if on && app.nudge != 0 do by = clamp(pos + app.nudge, min(lo, pos), max(hi, pos)) - pos // it can be outside until it is moved
 	if by != 0 do win.redraw = true // the item is still where it was
 	if on && app.by_key do it.tip = "Arrow keys move it, ↩ puts it back"
 	percent :: proc(at, size: f32) -> int {return int(clamp(at/size, 0, 1)*100 + 0.5)}
@@ -793,6 +793,11 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 
 	stick: [5]int
 	sticks := sticky_lines(b, first, &stick)
+	for more := sticks; sticks < len(stick) && more > 0; { // the first line below them can be in one that they cover
+		below: [5]int
+		if more = sticky_lines(b, min(first + sticks, len(b.lines) - 1), &below); more <= sticks do break
+		stick, sticks = below, more
+	}
 	sticky_h := f32(sticks)*lh
 
 	// mouse
@@ -870,6 +875,7 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 			bytes := transmute([]u8)s
 			for at := find_next(bytes, needle, 0, app.match_case); at >= 0; at = find_next(bytes, needle, at + len(needle), app.match_case) {
 				mark_range(s, at, at + len(needle), x0, y, theme.match)
+				if c0 := col_of(s, at); theme.strong do outline({x0 + f32(c0)*cell, y, f32(col_of(s, at + len(needle)) - c0)*cell, lh}, theme.modified, 2, 1)
 			}
 		}
 		if lo < hi && lo <= start + len(s) && hi > start do mark_range(s, max(lo - start, 0), min(hi - start, len(s)), x0, y, theme.selection, hi > start + len(s))
@@ -1114,13 +1120,22 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 	rel := under(d.path, app.multi ? app.root : d.repo) ? d.path[len(app.multi ? app.root : d.repo) + 1:] : d.path
 	add_item(r, fmt.tprintf("%s, %s, %d change%s", rel, d.label, changes, changes == 1 ? "" : "s"), .Text).buf = access.on && d.loaded && !d.binary ? diff_spoken(d) : nil
 	what := !d.loaded ? d.label : d.binary ? fmt.tprintf("%s  ·  binary", d.label) : changes == 0 ? fmt.tprintf("%s  ·  no differences", d.label) : fmt.tprintf("%s  ·  %d change%s", d.label, changes, changes == 1 ? "" : "s")
-	right := r.x + r.w - 106
+	gutter := gutter_width(max(len(d.side[0].lines), len(d.side[1].lines)))
+	// Halves are for when the lines around changes fit in them, or get 120 columns, or when asked for. A new or a deleted file has only one side.
+	roomy := gutter + f32(min(d.longest, 120) + 1)*gfx.cell <= r.w*0.5
+	both := d.loaded && !d.binary && len(d.side[0].text) > 0 && len(d.side[1].text) > 0
+	stacked := !both || (app.diff_as == .Fit ? !roomy : app.diff_as == .Stacked)
+	right := r.x + r.w - (both ? 134 : 106)
 	name_right := max(right - text_width(FONT_SMALL, what) - 16, r.x + 16 + (right - r.x - 16)*0.4)
 	x := text(FONT_UI, base_name(rel), r.x + 16, r.y, 30, theme.bright, name_right, middle = true)
 	if s := dir_name(rel); s != "" && s != "." && x + 40 < name_right do x = text(FONT_SMALL, s, x + 8, r.y, 30, theme.dim, name_right, middle = true)
 	text(FONT_SMALL, what, x + 16, r.y, 30, theme.dim, right)
 	jump := d.jump
 	d.jump = 0
+	if both && icon_button("rectangle.split.2x1", "Side by Side", {r.x + r.w - 122, r.y + 3, 24, 24}, 11, !stacked, role = .Toggle) {
+		stacked = !stacked
+		app.diff_as = stacked == !roomy ? .Fit : stacked ? .Stacked : .Halves
+	}
 	if icon_button("chevron.up", "Previous Change", {r.x + r.w - 94, r.y + 3, 24, 24}, 11, keys = app.find_open ? "" : "⇧⌘G", off = changes == 0) do jump = -1
 	if icon_button("chevron.down", "Next Change", {r.x + r.w - 68, r.y + 3, 24, 24}, 11, keys = app.find_open ? "" : "⌘G", off = changes == 0) do jump = 1
 	open := icon_button("doc.text", "Open File", {r.x + r.w - 36, r.y + 3, 24, 24}, 11, keys = "↩")
@@ -1149,9 +1164,6 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 	needle := app.find_open ? string(app.find.text[:]) : ""
 	if !app.match_case do needle = strings.to_lower(needle, context.temp_allocator)
 	lh := gfx.line_h
-	gutter := gutter_width(max(len(d.side[0].lines), len(d.side[1].lines)))
-	// Halves are for when the lines around changes fit in them, or get 120 columns. A new or a deleted file has only one side.
-	stacked := len(d.side[0].text) == 0 || len(d.side[1].text) == 0 || gutter + f32(min(d.longest, 120) + 1)*gfx.cell > r.w*0.5
 	if stacked != d.stacked && len(d.rows) > 0 { // the same lines stay in view
 		list := d.lists[stacked ? 1 : 0][:]
 		same :: proc(list: []Diff_Row, row: Diff_Row) -> int {
@@ -1274,6 +1286,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 				for at := find_next(transmute([]u8)s, needle, 0, app.match_case); at >= 0; at = find_next(transmute([]u8)s, needle, at + len(needle), app.match_case) {
 					c0, c1 := col_of(s, at), col_of(s, at + len(needle))
 					fill({tx + f32(c0)*gfx.cell, y, f32(c1 - c0)*gfx.cell, lh}, theme.match, 2)
+					outline({tx + f32(c0)*gfx.cell, y, f32(c1 - c0)*gfx.cell, lh}, theme.modified, 2, 1) // red and green are too close to it
 				}
 			}
 			if lo, hi := diff_selection(d); side == d.picked && lo < hi {

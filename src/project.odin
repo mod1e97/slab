@@ -1215,7 +1215,7 @@ folder_session :: proc() -> string {
 
 session_save :: proc() {
 	sb := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&sb, "root %s\nwidth %d\nzoom %f\nhidden %v\nview %d\ngit_split %f\ndiff_split %f\n", app.root, int(app.side_w), app.zoom*15, app.side_hidden, int(app.view), app.git_split, app.diff_split)
+	fmt.sbprintf(&sb, "root %s\nwidth %d\nzoom %f\nhidden %v\nview %d\ngit_split %f\ndiff_split %f\ndiff_as %d\n", app.root, int(app.side_w), app.zoom*15, app.side_hidden, int(app.view), app.git_split, app.diff_split, int(app.diff_as))
 	for t, i in app.tabs do if t.buf != nil && t.buf.path != "" {
 		fmt.sbprintf(&sb, "tab %d %d %d %s\n", i == app.active ? 1 : 0, t.buf.cursor, int(max(t.buf.scroll.y, 0)), t.buf.path)
 	}
@@ -1244,6 +1244,7 @@ session_load :: proc() {
 		case "git_split", "diff_split":
 			f, _ := strconv.parse_f32(value)
 			(line[:at] == "git_split" ? &app.git_split : &app.diff_split)^ = f > 0 && f < 1 ? f : 0
+		case "diff_as": app.diff_as = type_of(app.diff_as)(clamp(parse_uint(value), 0, 2))
 		case "hidden": app.side_hidden = value == "true"
 		case "view": app.view = View(clamp(parse_uint(value), 0, len(View) - 1))
 		case "repo": // most recently used first

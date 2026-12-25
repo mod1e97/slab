@@ -137,3 +137,7 @@ expect-focus Field Find
 access-press Match Case
 expect-said AXValueChanged
 expect-focus Field Find
+# also when the menu bar did it
+menu Match_Case
+wait
+expect-said AXValueChanged

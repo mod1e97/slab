@@ -23,12 +23,12 @@ access: struct {
 	classes: struct {item, text, list, tabs: ObjC.Class},
 	press:   u64, // asked for, done by the loop
 	menu:    bool,
-	toggled: u64, // a toggle that was pressed without having the focus
 	// what was told last
 	focus:         u64,
 	layout:        u64,
 	cursor:        [2]int,
 	size:          int,
+	toggles:       [dynamic]struct {id: u64, on: bool},
 	labels, spare: [dynamic]u64,
 }
 
@@ -540,7 +540,6 @@ access_tick :: proc() {
 		for it in items do if it.id == id {
 			if it.fold != .None && !access.menu do press({it.r.x + 12, it.r.y + it.r.h*0.5})
 			else do press_item(it, right = access.menu)
-			if it.role == .Toggle && !access.menu do access.toggled = id
 			break
 		}
 		win.redraw = true
@@ -559,8 +558,11 @@ access_tick :: proc() {
 		access.layout = layout
 		access_post(id(win.view), NS.AccessibilityLayoutChangedNotification)
 	}
-	for it in items do if it.id == access.toggled && it.id != access.focus do access_post(access_object(it.id, it.role), NS.AccessibilityValueChangedNotification)
-	access.toggled = 0
+	for it in items do if it.role == .Toggle && it.id != access.focus { // the focused one is below
+		for t in access.toggles do if t.id == it.id && t.on != it.on do access_post(access_object(it.id, it.role), NS.AccessibilityValueChangedNotification)
+	}
+	clear(&access.toggles)
+	for it in items do if it.role == .Toggle do append(&access.toggles, type_of(access.toggles[0]){it.id, it.on})
 	if it := focused_item(); it != nil {
 		obj := access_object(it.id, it.role)
 		cursor: [2]int
@@ -579,7 +581,7 @@ access_tick :: proc() {
 		if it.role != .Label && !(it.role == .Row && it.row < 0 && it.on) do continue
 		append(&access.spare, it.id)
 		if it.quiet do continue
-		again := app.notice_new && it.label == app.notice[:app.notice_shown]
+		again := app.notice_new && app.notice != "" && it.label == app.notice[:app.notice_shown]
 		if !again do for old in access.labels do if old == it.id do continue outer
 		access_say(it.label)
 	}

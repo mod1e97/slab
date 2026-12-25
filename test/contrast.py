@@ -26,7 +26,7 @@ for name, strong in (("DARK", 0), ("LIGHT", 0), ("DARK", 1), ("LIGHT", 1)):
         one["bright"] = (255,)*3 if name == "DARK" else (0,)*3
         mix = lambda c, much=more_hue: tuple(int(v + (b - v)*much) for v, b in zip(c, one["bright"]))
         for k in ("text", "dim", "faint", "outline", "accent"): one[k] = mix(one[k], more)
-        for k in ("added", "modified", "deleted"): one[k] = mix(one[k])
+        for k in ("added", "modified", "deleted"): one[k] = mix(one[k], more_token[0] if name == "DARK" else more_hue)
         for k in ("primary", "primary_hot", "primary_down"): one[k] = tuple(int(v*0.75) for v in one[k])
         one["on_primary"] = (255,)*3
         hues, many["brackets"], tokens = [mix(c) for c in hues], [mix(c, more_token[name == "LIGHT"]) for c in many["brackets"]], [mix(c, more_token[name == "LIGHT"]) for c in tokens]
@@ -46,6 +46,9 @@ for name, strong in (("DARK", 0), ("LIGHT", 0), ("DARK", 1), ("LIGHT", 1)):
         ("text", [one["text"]], [one["match"]], 4.5),
         ("token", tokens, [one["editor"], one["line"]], 4.5),
         ("token on mark", tokens, code, 4.5),
+        ("removed in a diff", [one["deleted"], one["dim"]], [many["diff"][0], many["diff_strong"][0]] if strong else [many["diff"][0]], 4.5),
+        ("added in a diff", [one["added"], one["dim"]], [many["diff"][1], many["diff_strong"][1]] if strong else [many["diff"][1]], 4.5),
+        ("outline of a match", [one["modified"]], many["diff"] + many["diff_strong"], 3),
         ("bracket", many["brackets"], code, 4.5),
     ]
     for what, fg, bg, least in checks:

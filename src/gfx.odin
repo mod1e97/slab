@@ -36,7 +36,7 @@ Quad :: struct {
 	rect:   [4]f32,
 	uv:     [4]u16, // of a glyph; a box has only x, the width of its outline, or y, how far its shadow fades
 	color:  Color,
-	radius: f32,
+	radius: f32,    // below zero: the box goes on outside rect, by uv pixels on the left, top, right and bottom
 }
 #assert(size_of(Quad) == 32)
 
@@ -58,6 +58,7 @@ FONT_SMALL :: Font_Id(3)
 FONT_TAG :: Font_Id(4)
 FONT_MONO :: Font_Id(5) // code in lists
 FONT_UI_ITALIC :: Font_Id(6)
+FONT_TITLE :: Font_Id(7)
 
 Glyph_Key :: struct {font: Font_Id, glyph: CG.Glyph}
 Glyph_Slot :: struct {u, v, w, h: u16, ox, oy: f32}
@@ -78,7 +79,7 @@ gfx: struct {
 	size:          [2]f32, // units
 	px:            [2]int,
 	fonts:         [dynamic]CT.FontRef, // indexed by Font_Id, fallbacks appended
-	base:          [7]Font,
+	base:          [8]Font,
 	cell:          f32, // code cell width in units
 	line_h:        f32, // code line height in units
 	glyphs:        map[Glyph_Key]Glyph_Slot,
@@ -162,6 +163,7 @@ gfx_set_fonts :: proc(scale: f32) {
 	ui := gfx.base[1].ct
 	italic := CT.FontCreateCopyWithSymbolicTraits(ui, 0, nil, {.Italic}, {.Italic})
 	make_font(italic != nil ? italic : CT.FontRef(CF.Retain(CF.TypeRef(ui))), 6)
+	make_font(CT.FontCreateUIFontForLanguage(.EmphasizedSystem, 22 * s, nil), 7)
 
 	code := &gfx.base[0]
 	gfx.cell = code.advances['0'] / scale
@@ -283,8 +285,15 @@ fill :: proc(r: Rect, color: Color, radius: f32 = 0) {
 	s := gfx.scale
 	x0, y0 := math.round(c.x*s), math.round(c.y*s)
 	x1, y1 := math.round((c.x + c.w)*s), math.round((c.y + c.h)*s)
-	whole := abs(c.w - r.w) + abs(c.h - r.h) < 0.01 // a clipped box gets square corners
-	gfx.quads[gfx.quad_count] = {rect = {x0, y0, x1 - x0, y1 - y0}, color = color, radius = whole ? radius*s : 0}
+	q := Quad{rect = {x0, y0, x1 - x0, y1 - y0}, color = color, radius = radius*s}
+	if radius > 0 {
+		cut := [4]f32{x0 - math.round(r.x*s), y0 - math.round(r.y*s), math.round((r.x + r.w)*s) - x1, math.round((r.y + r.h)*s) - y1}
+		if cut != {} {
+			q.radius = -q.radius
+			for c, i in cut do q.uv[i] = u16(clamp(c, 0, 4096))
+		}
+	}
+	gfx.quads[gfx.quad_count] = q
 	gfx.quad_count += 1
 }
 
@@ -334,22 +343,36 @@ text_width :: proc(font: Font_Id, s: string) -> f32 {
 	return w / gfx.scale
 }
 
-// Draws one line vertically centered in [y, y+h]. Stops with an ellipsis at max_x. Returns the end x.
-text :: proc(font: Font_Id, s: string, x, y, h: f32, color: Color, max_x: f32 = max(f32)) -> f32 {
+// Draws one line vertically centered in [y, y+h]. What does not fit before max_x becomes an ellipsis, at the
+// end or, for the names of files, in front of the last characters. Returns the end x.
+text :: proc(font: Font_Id, s: string, x, y, h: f32, color: Color, max_x: f32 = max(f32), middle := false) -> f32 {
 	base := baseline(font, y, h)
 	pen := x * gfx.scale
 	limit := max_x == max(f32) ? max_x : max_x*gfx.scale
 	dots := rune_glyph(font, '…')
 	fits := limit == max(f32) || pen + text_width(font, s)*gfx.scale <= limit
-	for r in s {
+	tail := len(s) // where the text goes on after the ellipsis
+	if !fits && middle {
+		room := (limit - pen - dots.advance)*0.45
+		for tail > 0 {
+			r, n := utf8.decode_last_rune_in_string(s[:tail])
+			w := rune_glyph(font, r).advance
+			if w > room do break
+			room -= w
+			tail -= n
+		}
+		for r in s[tail:] do limit -= rune_glyph(font, r).advance
+	}
+	for r, i in s {
 		if r < ' ' do continue
 		g := rune_glyph(font, r)
-		if !fits && pen + g.advance + dots.advance > limit {
+		if !fits && i < tail && pen + g.advance + dots.advance > limit {
 			if pen + dots.advance <= limit {
 				slot := glyph_slot(dots.font, dots.glyph)
 				put_slot(slot, pen + slot.ox, base + slot.oy, color)
 				pen += dots.advance
 			}
+			if tail < len(s) do return text(font, s[tail:], pen/gfx.scale, y, h, color)
 			break
 		}
 		slot := glyph_slot(g.font, g.glyph)
@@ -505,7 +528,7 @@ gfx_draw :: proc(px: [^]u32, stride, width, height: int) {
 		alpha := u32(c.a)
 		n := x1 - x0
 
-		if q.uv.z != 0 { // glyph
+		if q.uv.z != 0 && q.radius == 0 { // glyph
 			for y in y0 ..< y1 {
 				dst := px[y*stride + x0:][:n]
 				src := gfx.atlas[(int(q.uv.y) + y - y0)*ATLAS_SIZE + int(q.uv.x):][:n]
@@ -524,7 +547,7 @@ gfx_draw :: proc(px: [^]u32, stride, width, height: int) {
 			continue
 		}
 
-		if q.uv.x | q.uv.y != 0 { // an outline or a shadow. The middle is left alone, so its cost is that of the edge
+		if q.uv.x | q.uv.y != 0 && q.radius >= 0 { // an outline or a shadow. The middle is left alone, so its cost is that of the edge
 			half := [2]f32{q.rect.z, q.rect.w}*0.5
 			line, blur := f32(q.uv.x), f32(q.uv.y)
 			edge := int(q.radius + max(line, blur)) + 1
@@ -548,15 +571,19 @@ gfx_draw :: proc(px: [^]u32, stride, width, height: int) {
 			continue
 		}
 
+		radius, at, half := abs(q.radius), [2]f32{q.rect.x, q.rect.y}, [2]f32{q.rect.z, q.rect.w}*0.5
+		if q.radius < 0 { // the corners are those of the whole box
+			at -= {f32(q.uv.x), f32(q.uv.y)}
+			half += {f32(q.uv.x + q.uv.z), f32(q.uv.y + q.uv.w)}*0.5
+		}
 		for y in y0 ..< y1 {
 			row := px[y*stride + x0:][:n]
-			if q.radius > 0 {
-				half := [2]f32{q.rect.z, q.rect.w}*0.5
-				dy := abs(f32(y) + 0.5 - q.rect.y - half.y) - half.y + q.radius
+			if radius > 0 {
+				dy := abs(f32(y) + 0.5 - at.y - half.y) - half.y + radius
 				if dy > 0 { // a row through the corners
 					for &p, i in row {
-						dx := abs(f32(x0 + i) + 0.5 - q.rect.x - half.x) - half.x + q.radius
-						cover := clamp(0.5 - (math.sqrt(max(dx, 0)*max(dx, 0) + dy*dy) - q.radius), 0, 1)
+						dx := abs(f32(x0 + i) + 0.5 - at.x - half.x) - half.x + radius
+						cover := clamp(0.5 - (math.sqrt(max(dx, 0)*max(dx, 0) + dy*dy) - radius), 0, 1)
 						p = blend(p, color, u32(cover*f32(alpha) + 0.5))
 					}
 					continue

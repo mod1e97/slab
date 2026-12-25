@@ -691,19 +691,19 @@ palette_accept :: proc() {
 		#partial switch mode {
 		case .New_Folder:
 			if made != nil && !os.is_dir(to) {
-				notify(fmt.tprintf("Could not create %s", s), bad = true)
+				notify(fmt.tprintf("Could not create %s: %s", s, error_text(made)), bad = true)
 				return
 			}
 		case .New_File:
-			if os.write_entire_file(to, []u8{}) != nil {
-				notify(fmt.tprintf("Could not create %s", s), bad = true)
+			if err := os.write_entire_file(to, []u8{}); err != nil {
+				notify(fmt.tprintf("Could not create %s: %s", s, error_text(err)), bad = true)
 				return
 			}
 			open_file(to)
 		case .Rename:
 			save_all()
-			if os.rename(path, to) != nil {
-				notify(fmt.tprintf("Could not rename %s", base_name(path)), bad = true)
+			if err := os.rename(path, to); err != nil {
+				notify(fmt.tprintf("Could not rename %s: %s", base_name(path), error_text(err)), bad = true)
 				return
 			}
 			under := strings.concatenate({path, "/"}, context.temp_allocator)
@@ -893,6 +893,7 @@ handle_key :: proc(k: Key) -> bool {
 			app.focus = .Editor
 		} else if app.find_open do app.find_open = false
 		else if b != nil do b.anchor = b.cursor
+		else if app.active < len(app.tabs) do app.tabs[app.active].diff.anchor = app.tabs[app.active].diff.cursor
 		return true
 	}
 	if ctrl && k.code == KEY_TAB {
@@ -914,7 +915,10 @@ handle_key :: proc(k: Key) -> bool {
 	case 'o':
 		if p := choose_folder(); p != "" do open_path(p)
 		return true
-	case 'n': if app.root != "" do open_palette(.New_File, base_dir()); return true
+	case 'n':
+		if app.root != "" do open_palette(.New_File, base_dir())
+		else do notify("Open a folder first, then the new file goes in it")
+		return true
 	case 'r':
 		if app.multi do open_palette(.Repos)
 		else do notify("Open a folder with several repositories in it to switch between them")
@@ -1037,6 +1041,16 @@ handle_key :: proc(k: Key) -> bool {
 		if app.active < len(app.tabs) && app.tabs[app.active].diff != nil {
 			d := app.tabs[app.active].diff
 			page := gfx.size.y - 160
+			if cmd && !d.binary do switch k.r {
+			case 'c':
+				if lo, hi := diff_selection(d); lo < hi do clipboard_set(string(d.side[d.picked].text[lo:hi]))
+				return true
+			case 'a':
+				if len(d.side[1].text) == 0 do d.picked = 0
+				else if d.anchor == d.cursor do d.picked = 1 // the new side, unless something on the old one is selected
+				d.anchor, d.cursor = 0, len(d.side[d.picked].text)
+				return true
+			}
 			switch k.code {
 			case KEY_DOWN: d.scroll.y += gfx.line_h; return true
 			case KEY_UP: d.scroll.y -= gfx.line_h; return true

@@ -37,7 +37,7 @@ Buffer :: struct {
 	dirty:      bool,
 	disk_time:  time.Time,
 	conflict:   bool, // changed on disk while dirty
-	save_error: bool,
+	save_error: os.Error, // why the last save failed
 	crlf:       bool,
 	binary:     bool,
 	tabs:       bool, // indent with tabs
@@ -145,6 +145,13 @@ detect_indent :: proc(b: ^Buffer) {
 	if smallest < 8 do b.tabs, b.indent = false, smallest
 }
 
+error_text :: proc(e: os.Error) -> string {
+	#partial switch e in e {
+	case os.General_Error: if e == .Not_Exist do return "the file or its folder no longer exists"
+	}
+	return strings.to_lower(os.error_string(e), context.temp_allocator)
+}
+
 buffer_save :: proc(b: ^Buffer, force := false) {
 	if b.path == "" || b.binary || !(b.dirty || force) do return
 	on_disk, err := os.modification_time_by_path(b.path)
@@ -161,8 +168,8 @@ buffer_save :: proc(b: ^Buffer, force := false) {
 		}
 		out = tmp[:]
 	}
-	b.save_error = os.write_entire_file(b.path, out) != nil // keeps the inode, so links and permissions survive
-	if b.save_error do return
+	b.save_error = os.write_entire_file(b.path, out) // keeps the inode, so links and permissions survive
+	if b.save_error != nil do return
 	b.dirty, b.conflict = false, false
 	b.disk_time, _ = os.modification_time_by_path(b.path)
 }
@@ -444,26 +451,28 @@ word_right :: proc(b: ^Buffer, p: int) -> int {
 	return p
 }
 
-select_word :: proc(b: ^Buffer, p: int) {
-	lo, hi := p, p
-	r, _ := utf8.decode_rune(b.text[p:])
-	class := p < len(b.text) ? rune_class(r) : 3
+word_at :: proc(text: []u8, p: int) -> (lo, hi: int) {
+	lo, hi = p, p
+	r, _ := utf8.decode_rune(text[p:])
+	class := p < len(text) ? rune_class(r) : 3
 	if class == 3 && p > 0 {
-		r, _ = utf8.decode_last_rune(b.text[:p])
+		r, _ = utf8.decode_last_rune(text[:p])
 		class = rune_class(r)
 	}
 	for lo > 0 {
-		q, n := utf8.decode_last_rune(b.text[:lo])
+		q, n := utf8.decode_last_rune(text[:lo])
 		if rune_class(q) != class do break
 		lo -= n
 	}
-	for hi < len(b.text) {
-		q, n := utf8.decode_rune(b.text[hi:])
+	for hi < len(text) {
+		q, n := utf8.decode_rune(text[hi:])
 		if rune_class(q) != class do break
 		hi += n
 	}
-	b.anchor, b.cursor = lo, hi
+	return
 }
+
+select_word :: proc(b: ^Buffer, p: int) {b.anchor, b.cursor = word_at(b.text[:], p)}
 
 selected_lines :: proc(b: ^Buffer) -> (first, last: int) {
 	lo, hi := selection(b)

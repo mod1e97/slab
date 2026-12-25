@@ -91,3 +91,25 @@ expect-item Button Dismiss
 key esc
 wait
 expect-state changes=3 ahead=1 hits=4 notice=
+
+# text of either side of a diff can be copied
+sh mkdir -p t; printf 'one two\nthree\n' > t/d.txt; git add t; git commit -qm d; printf 'one 2\nthree\n' > t/d.txt
+wait
+changes t/d.txt
+wait
+dclick 75 110
+key cmd+c
+key cmd+n
+type t/copied.txt
+key enter
+key cmd+v
+expect one
+changes t/d.txt
+wait
+key esc
+key cmd+a
+key cmd+c
+open t/copied.txt
+key cmd+a
+key cmd+v
+expect one 2\nthree\n

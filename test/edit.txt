@@ -132,3 +132,15 @@ key cmd+shift+t
 expect-tab t.txt
 key cmd+1
 expect-tab c.ts
+
+# a save that fails says why
+sh chmod a-w c.ts
+key cmd+a
+type z
+key cmd+s
+wait
+expect-item Label Not saved: permission denied.
+sh chmod u+w c.ts
+key cmd+s
+wait
+expect-file c.ts z

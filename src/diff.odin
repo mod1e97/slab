@@ -20,6 +20,9 @@ Diff :: struct {
 	changed: [dynamic]bool,
 	lang:    Lang,
 	scroll:  [2]f32,
+	anchor:  int, // the selection is between these, in the text of one side
+	cursor:  int,
+	picked:  int, // that side
 	binary:  bool,
 	args:    [2]string, // git show arguments for each side, "" reads the working file, "-" is empty
 	loaded:  bool,
@@ -69,6 +72,7 @@ side_line :: proc(s: ^Diff_Side, i: int) -> string {
 // Takes ownership of both texts.
 diff_set :: proc(d: ^Diff, left, right: []u8) {
 	diff_clear(d)
+	d.anchor, d.cursor = 0, 0
 	d.side[0].text, d.side[1].text = left, right
 	d.binary = is_binary(left) || is_binary(right)
 	if d.binary do return

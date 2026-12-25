@@ -54,6 +54,7 @@ Job :: struct {
 	changes:   [dynamic]Change,
 	marks:     map[string]u8, // path or parent folder -> status letter
 	branch:    string,
+	unborn:    bool, // no commits yet
 	upstream:  string,
 	ahead, behind: int,
 	commits:   [dynamic]Commit,
@@ -254,7 +255,8 @@ parse_status :: proc(j: ^Job, out: string) {
 		if len(p) < 4 do continue
 		if p[:3] == "## " {
 			s := p[3:]
-			s = strings.trim_prefix(s, "No commits yet on ")
+			named := strings.trim_prefix(s, "No commits yet on ")
+			s, j.unborn = named, len(named) < len(s)
 			if at := strings.last_index(s, " ["); at >= 0 && strings.has_suffix(s, "]") {
 				for part in strings.split(s[at + 2:len(s) - 1], ", ") {
 					if strings.has_prefix(part, "ahead ") do j.ahead, _ = strconv.parse_int(part[6:])
@@ -620,7 +622,7 @@ replace_in_files :: proc(only: ^File_Hits = nil, hit: ^Hit = nil) {
 	strings.builder_init(&sb)
 	defer strings.builder_destroy(&sb)
 	files, count, failed := 0, 0, 0
-	failed_name := ""
+	failed_name, failed_why, why: string
 	for rel in paths {
 		path := strings.concatenate({j.repo, "/", rel}, context.temp_allocator)
 		strings.builder_reset(&sb)
@@ -633,6 +635,7 @@ replace_in_files :: proc(only: ^File_Hits = nil, hit: ^Hit = nil) {
 		if b != nil {
 			buffer_reload(b)
 			if b.binary do continue
+			why = "it changed on disk"
 			if !b.conflict {
 				first, end: int
 				if hit != nil {
@@ -658,6 +661,7 @@ replace_in_files :: proc(only: ^File_Hits = nil, hit: ^Hit = nil) {
 				}
 				buffer_save(b)
 				ok = !b.dirty
+				if !ok do why = b.save_error != nil ? error_text(b.save_error) : "it changed on disk"
 			}
 		} else {
 			cpath := strings.clone_to_cstring(path, context.temp_allocator)
@@ -674,20 +678,22 @@ replace_in_files :: proc(only: ^File_Hits = nil, hit: ^Hit = nil) {
 				end: int
 				_, end, n = replace_matches(&sb, raw, needle, with, j.match_case)
 				strings.write_bytes(&sb, raw[end:])
-				ok = os.write_entire_file(path, sb.buf[:]) == nil
+				err = os.write_entire_file(path, sb.buf[:])
+				ok = err == nil
 			}
+			why = error_text(err)
 		}
 		if ok {
 			files += 1
 			count += n
 		} else {
 			failed += 1
-			failed_name = rel
+			failed_name, failed_why = rel, why
 		}
 	}
 	msg := count == 0 ? "Nothing replaced" : fmt.tprintf("Replaced %d match%s in %d file%s", count, count == 1 ? "" : "es", files, files == 1 ? "" : "s")
-	if failed == 1 do msg = fmt.tprintf("%s. Could not change %s", msg, failed_name)
-	if failed > 1 do msg = fmt.tprintf("%s. Could not change %d files, such as %s", msg, failed, failed_name)
+	if failed == 1 do msg = fmt.tprintf("%s. Could not change %s: %s", msg, failed_name, failed_why)
+	if failed > 1 do msg = fmt.tprintf("%s. Could not change %d files, such as %s: %s", msg, failed, failed_name, failed_why)
 	if count == 0 && failed == 0 do msg = "The files have changed, searching again"
 	notify(msg, bad = failed > 0)
 	app.disk_files = true
@@ -725,7 +731,7 @@ job_finished :: proc(j: ^Job) {
 		r.status = j
 		for t in app.tabs do if d := t.diff; d != nil && d.repo == r.path && (d.args[1] == "" || strings.has_prefix(d.args[1], ":")) do load_diff(d)
 	case .Log:
-		if r != nil do r.log_running = false
+		if r != nil do r.log_running, r.log_failed = false, !j.ok
 		if r == nil || !j.ok {
 			job_free(j)
 			return
@@ -821,6 +827,7 @@ job_finished :: proc(j: ^Job) {
 Repo :: struct {
 	path:         string,
 	name:         string, // to show: the folder, or the path when two have the same
+	log_failed:   bool, // the history could not be read, or there is none
 	status, log:  ^Job,
 	stale, stale_log, running, log_running: bool,
 	log_limit:    int,

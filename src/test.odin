@@ -3,6 +3,7 @@ package slab
 // slab --script FILE [folder]: runs commands without a window, for tests.
 // Uses the same event handling, frame building and drawing as the real thing.
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:image"
@@ -11,6 +12,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
 
 test_confirm: bool // the answer to every question
@@ -141,8 +143,49 @@ test_run :: proc(script: string) {
 				fmt.sbprintf(&sb, "%s; ", s)
 			}
 			check(n, "item", found ? rest : strings.to_string(sb), rest, &failed)
+		case "expect-access": // one line of what VoiceOver gets
+			sb := strings.builder_make(context.temp_allocator)
+			children := intrinsics.objc_send(^NS.Array, test_view(), "accessibilityChildren")
+			test_access_tree(children, &sb, 0)
+			tree := strings.to_string(sb)
+			found := false
+			for l in strings.split_lines(tree, context.temp_allocator) do if strings.trim_space(l) == rest do found = true
+			check(n, "access", found ? rest : tree, rest, &failed)
+		case "expect-line": // number and text of a line of the focused text, as VoiceOver reads it
+			obj := intrinsics.objc_send(^NS.Object, test_view(), "accessibilityFocusedUIElement")
+			l := intrinsics.objc_send(int, obj, "accessibilityInsertionPointLineNumber")
+			r := intrinsics.objc_send(NS._NSRange, obj, "accessibilityRangeForLine:", l)
+			s := intrinsics.objc_send(^NS.String, obj, "accessibilityStringForRange:", r)
+			sel := intrinsics.objc_send(NS._NSRange, obj, "accessibilitySelectedTextRange")
+			got := fmt.tprintf("%d %d %d+%d %s", l, r.location, sel.location, sel.length, strings.trim_right_space(s->odinString()))
+			check(n, "line", got, rest, &failed)
+		case "access-select": // like VoiceOver moves the cursor
+			f := strings.fields(rest)
+			obj := intrinsics.objc_send(^NS.Object, test_view(), "accessibilityFocusedUIElement")
+			intrinsics.objc_send(nil, obj, "setAccessibilitySelectedTextRange:", NS._NSRange{NS.UInteger(parse_uint(f[0])), NS.UInteger(parse_uint(f[1]))})
+		case "access-press", "access-focus", "access-open", "access-close":
+			obj: ^NS.Object
+			for it in items do if it.label == rest do obj = (^NS.Object)(access_object(it.id, it.role))
+			if obj == nil do check(n, cmd, "not there", rest, &failed)
+			else do switch cmd {
+			case "access-press": intrinsics.objc_send(bool, obj, "accessibilityPerformPress")
+			case "access-focus": intrinsics.objc_send(nil, obj, "setAccessibilityFocused:", bool(true))
+			case: intrinsics.objc_send(nil, obj, "setAccessibilityDisclosed:", bool(cmd == "access-open"))
+			}
+			for win.redraw {
+				win.redraw = false
+				frame_build()
+				access_tick()
+			}
+		case "expect-said": // since the last time this was asked
+			access_tick()
+			said := strings.join(test_access[:], "; ", context.temp_allocator)
+			found := false
+			for s in test_access do if s == rest do found = true
+			check(n, "said", found ? rest : said, rest, &failed)
+			clear(&test_access)
 		case "case": app.match_case = rest == "on"
-		case "theme": theme = rest == "light" ? &LIGHT : &DARK
+		case "theme": theme_set(!strings.has_prefix(rest, "light"), strings.has_suffix(rest, "contrast"))
 		case "view": show_view(rest == "git" ? .Git : rest == "search" ? .Search : .Files)
 		case "message":
 			set_field(&app.commit, unescape(rest))
@@ -233,6 +276,37 @@ test_run :: proc(script: string) {
 	}
 	fmt.println(failed == 0 ? "ok" : fmt.tprintf("%d failed", failed))
 	os.exit(failed == 0 ? 0 : 1)
+}
+
+test_access: [dynamic]string // notifications and announcements
+
+test_view :: proc() -> ^NS.Object { // without a window
+	@(static) view: ^NS.Object
+	if view == nil do view = (^NS.Object)(ObjC.class_createInstance(make_view_class(), 0))
+	return view
+}
+
+test_access_tree :: proc(list: ^NS.Array, sb: ^strings.Builder, depth: int) {
+	str :: proc(s: ^NS.String) -> string {return s == nil ? "" : s->odinString()}
+	if list == nil do return
+	for i in 0 ..< int(list->count()) {
+		obj := (^NS.Object)(list->objectAtIndex(NS.UInteger(i)))
+		role := str(intrinsics.objc_send(^NS.String, obj, "accessibilityRole"))
+		for _ in 0 ..< depth do strings.write_string(sb, "  ")
+		fmt.sbprintf(sb, "%s %s", role, str(intrinsics.objc_send(^NS.String, obj, "accessibilityLabel")))
+		switch role {
+		case "AXCheckBox", "AXRadioButton": if intrinsics.objc_send(bool, intrinsics.objc_send(^NS.Object, obj, "accessibilityValue"), "boolValue") do strings.write_string(sb, " on")
+		case "AXRow":
+			if intrinsics.objc_send(bool, obj, "isAccessibilitySelected") do strings.write_string(sb, " selected")
+			if intrinsics.objc_send(bool, obj, "isAccessibilityDisclosed") do strings.write_string(sb, " open")
+		case "AXTextArea", "AXTextField": fmt.sbprintf(sb, " %d", intrinsics.objc_send(int, obj, "accessibilityNumberOfCharacters"))
+		}
+		for a in ([][2]cstring{{"accessibilityPerformPress", "press"}, {"accessibilityPerformShowMenu", "menu"}, {"setAccessibilityDisclosed:", "fold"}, {"setAccessibilitySelectedTextRange:", "select"}}) {
+			if intrinsics.objc_send(bool, obj, "isAccessibilitySelectorAllowed:", ObjC.sel_registerName(a[0])) do fmt.sbprintf(sb, " +%s", a[1])
+		}
+		strings.write_string(sb, "\n")
+		if role == "AXRow" || role == "AXOutline" do test_access_tree(intrinsics.objc_send(^NS.Array, obj, "accessibilityChildren"), sb, depth + 1)
+	}
 }
 
 screenshot :: proc(path: string) {

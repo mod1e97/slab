@@ -1,0 +1,67 @@
+# what VoiceOver gets and does
+size 1000 640
+expect-access AXRow src, modified +press +menu +fold
+expect-access AXButton Branch main +press
+expect-access AXRadioButton Files on +press
+access-open src, modified
+expect-access AXRow src, modified open +press +menu +fold
+expect-access AXRow new.ts, untracked +press +menu
+access-close src, modified
+expect-access AXRow src, modified +press +menu +fold
+
+# the text: lines, positions in UTF-16, the selection
+sh printf 'one 🙂 é\ntwo\n' > t.txt
+open t.txt
+wait
+expect-said AXFocusedUIElementChanged
+expect-access AXRadioButton t.txt on +press +menu
+expect-access AXTextArea t.txt 13 +select
+expect-line 0 0 0+0 one 🙂 é
+key cmd+down
+expect-line 2 13 13+0 
+key up
+key shift+right 2
+expect-line 1 9 9+2 two
+access-select 4 2
+expect-sel 🙂
+expect-line 0 0 4+2 one 🙂 é
+expect-said AXSelectedTextChanged
+type x
+expect one x é\ntwo\n
+expect-said AXValueChanged
+
+# text that appears is spoken, so is the row picked in the palette
+key cmd+p
+wait
+type loadts
+wait
+expect-said src/lib/load.ts
+expect-access AXRow src/lib/load.ts selected +press
+type zzz
+wait
+expect-said No matching files
+key esc
+key cmd+f
+type two
+wait
+expect-said 1 of 1
+access-press Match Case
+expect-access AXCheckBox Match Case on +press
+access-press Match Case
+key esc
+key cmd+z
+
+# a diff is one text
+view git
+wait
+changes src/app.ts
+wait
+expect-said AXFocusedUIElementChanged
+access-select 230 0
+expect-line 9 211 230+0 Added: 	async run(limit = 25): Promise<void> {
+access-focus src/app.ts, modified
+expect-focus Row src/app.ts, modified
+expect-access AXButton Stage app.ts +press
+access-press Stage app.ts
+wait
+expect-access AXRow Staged Changes, 1 +press

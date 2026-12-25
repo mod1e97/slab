@@ -33,18 +33,22 @@ Needs macOS 14 or later (only tried on Apple silicon), [Odin](https://odin-lang.
 | ⌘P, ⌃G | go to file, go to line |
 | ⌘R | switch repository, when the folder holds several |
 | ⌘O, ⌘N | open folder or file, new file (`a/b/c.ts` makes the folders) |
-| ⌘F, ⌘G, ⇧⌘G | find, next, previous |
+| ⌘F, ⌘G, ⇧⌘G | find, next, previous; in a diff the next and previous change |
 | ⇧⌘F, ⇧⌘E, ⌃⇧G | search, files, source control |
 | ⇧⌘H, ⌘↩ | replace in files, replace all (in the replace box; asks first) |
 | ⌘W, ⇧⌘T, ⌘1–9 | close tab, reopen, switch |
-| ⌘B, ⌘+, ⌘−, ⌘0 | sidebar, zoom |
+| ⌘B, ⌘+, ⌘−, ⌘0 | sidebar, zoom of the whole window |
 | ⌘↩ | commit (in the message box; commits everything if nothing is staged) |
+| ⇥, ⇧⇥, esc | from a list, a field or a button to the next one; back to the text |
+| ↑ ↓ ← →, space, ↩ | in the lists of the sidebar: move, fold, look at a file, open it |
+
+Every command is also in the menu bar.
 
 ### Several repositories
 
 Open a folder that holds repositories, such as `~/code`, and they are all in one window. One of them is current: the one
 of the tab you click, or the one you pick with ⌘R. Commits, the graph, ⌘P and search are about that one. ⌘P looks in the
-others when it finds nothing, and "All repos" in the search panel searches everywhere. Source control lists the staged
+others when it finds nothing, and "All Repositories" in the search panel searches everywhere. Source control lists the staged
 and unstaged changes of all of them; staging, discarding or opening one there makes its repository current. Only repositories
 directly inside the folder count.
 
@@ -52,6 +56,11 @@ If the folder is a repository itself, those inside it are listed too: up to two 
 but not in `vendor` or `node_modules`.
 
 ## Good to know
+
+Colors follow the system: light or dark, and stronger with Increase Contrast. Everything works with the keyboard alone and
+is described to VoiceOver.
+
+The branch in the status bar switches branches. Type a name that does not exist to create it.
 
 Files save themselves a second after the last edit. If a file also changed on disk, slab does not overwrite it.
 
@@ -63,6 +72,7 @@ Replace All changes files that are not open directly on disk; undo those with gi
 - `main.odin` window, events, startup. `gfx.odin` glyph atlas and the renderer, which draws on the CPU into an IOSurface:
   a full frame takes 1–2 ms, and a Metal device alone cost more memory and startup time.
 - `ui.odin` builds the whole frame from scratch each time something changes; nothing runs while idle.
+- `items.odin` what is on screen, for Tab, the lists and tooltips. `access.odin` gives the same to VoiceOver.
 - `app.odin` state and commands. `buffer.odin` text and undo. `highlight.odin` a hand-written highlighter.
 - `project.odin` background jobs: git, search, file list, file watching. `diff.odin` line and word diffs.
 - `test.odin` runs `test/*.txt` through the same input and drawing code, without a window.

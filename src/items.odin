@@ -8,7 +8,7 @@ import "core:hash"
 import "core:math"
 import "core:time"
 
-Role :: enum u8 {Button, Toggle, Tab, Row, Field, Text}
+Role :: enum u8 {Button, Toggle, Tab, Row, Field, Text, Label}
 Fold :: enum u8 {None, Open, Closed}
 Item :: struct {
 	r:          Rect,    // the visible part
@@ -16,6 +16,7 @@ Item :: struct {
 	role:       Role,
 	label, tip: string,
 	on, off:    bool,
+	menu:       bool,    // has one on the right button
 	fold:       Fold,
 	level:      int,
 	row:        int,     // in the list of the sidebar, also for the buttons on a row; -1 elsewhere
@@ -91,7 +92,7 @@ focus_step :: proc(dir: int) {
 	for _ in items {
 		i = (i + dir + len(items)) % len(items)
 		it := &items[i]
-		if it.off || it.row >= 0 && it.row != cursor do continue
+		if it.off || it.role == .Label || it.row >= 0 && it.row != cursor do continue
 		focus_item(it)
 		return
 	}
@@ -176,7 +177,7 @@ focus_ui :: proc() {
 		else {
 			was := app.focus
 			app.focus = .Editor
-			if was == .Control do for &other in items do if !other.off && other.role != .Row && inside(other.r, {app.control_at.x + app.control_at.w*0.5, app.control_at.y + app.control_at.h*0.5}) {
+			if was == .Control do for &other in items do if !other.off && other.role != .Row && other.role != .Label && inside(other.r, {app.control_at.x + app.control_at.w*0.5, app.control_at.y + app.control_at.h*0.5}) {
 				focus_item(&other)
 			}
 		}
@@ -190,7 +191,7 @@ focus_ui :: proc() {
 tip_ui :: proc() {
 	SOON :: 500 * time.Millisecond
 	at: ^Item
-	#reverse for &it in items do if inside(it.r, input.mouse) {
+	#reverse for &it in items do if it.role != .Label && inside(it.r, input.mouse) {
 		at = &it
 		break
 	}

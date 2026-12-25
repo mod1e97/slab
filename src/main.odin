@@ -100,6 +100,7 @@ frame_build :: proc() {
 }
 
 screen_rect :: proc "contextless" (r: Rect) -> CG.Rect {
+	if win.window == nil do return {{CG.Float(r.x), CG.Float(r.y)}, {CG.Float(r.w), CG.Float(r.h)}}
 	k := gfx.scale/gfx.backing
 	return win.window->convertRectToScreen({{CG.Float(r.x*k), CG.Float((gfx.size.y - r.y - r.h)*k)}, {CG.Float(r.w*k), CG.Float(r.h*k)}})
 }
@@ -296,7 +297,7 @@ make_view_class :: proc() -> ObjC.Class {
 		context = win.ctx
 		if win.view == nil do return
 		dark := strings.contains(win.window->effectiveAppearance()->name()->odinString(), "Dark")
-		theme = dark ? &DARK : &LIGHT
+		theme_set(dark, bool(NS.Workspace.sharedWorkspace()->accessibilityDisplayShouldIncreaseContrast()))
 		win.redraw = true
 	}), "v@:")
 	menu_key :: proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) {
@@ -332,6 +333,28 @@ make_view_class :: proc() -> ObjC.Class {
 		win.redraw = true
 		return true
 	}), "c@:@@")
+
+	// VoiceOver, see access.odin
+	add(cls, "accessibilityChildren", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.Array {
+		context = win.ctx
+		access_item(self)
+		return access_children(0)
+	}), "@@:")
+	add(cls, "accessibilityFocusedUIElement", rawptr(proc "c" (self: id, cmd: SEL) -> id {
+		context = win.ctx
+		access_item(self)
+		it := focused_item()
+		return it == nil ? self : access_object(it.id, it.role)
+	}), "@@:")
+	add(cls, "accessibilityHitTest:", rawptr(proc "c" (self: id, cmd: SEL, p: CG.Point) -> id {
+		context = win.ctx
+		access_item(self)
+		#reverse for it in items {
+			r := screen_rect(it.r)
+			if p.x >= r.origin.x && p.x < r.origin.x + r.size.width && p.y >= r.origin.y && p.y < r.origin.y + r.size.height do return access_object(it.id, it.role)
+		}
+		return self
+	}), "@@:{CGPoint=dd}")
 
 	// NSTextInputClient: what dead keys, accents and input methods need
 	add(cls, "insertText:replacementRange:", rawptr(proc "c" (self: id, cmd: SEL, s: id, r: NS._NSRange) {
@@ -488,7 +511,7 @@ main :: proc() {
 			NS.scoped_autoreleasepool()
 			// the view tells about changes, but the first frame is drawn before there is one
 			style := NS.UserDefaults.standardUserDefaults()->stringForKey(NS.AT("AppleInterfaceStyle"))
-			theme = style != nil && style->odinString() == "Dark" ? &DARK : &LIGHT
+			theme_set(style != nil && style->odinString() == "Dark", bool(NS.Workspace.sharedWorkspace()->accessibilityDisplayShouldIncreaseContrast()))
 			app_init((^string)(target)^)
 			size: [2]f32
 			if s, err := os.read_entire_file(session_path("size"), context.temp_allocator); err == nil {
@@ -522,6 +545,7 @@ main :: proc() {
 		win.window->setContentView(view)
 		win.window->setDelegate((^NS.WindowDelegate)(view))
 		win.app->setDelegate((^NS.ApplicationDelegate)(view))
+		NS.Workspace.sharedWorkspace()->notificationCenter()->addObserver(id(view), intrinsics.objc_find_selector("viewDidChangeEffectiveAppearance"), NS.WorkspaceAccessibilityDisplayOptionsDidChangeNotification, nil)
 		win.view = view
 
 		fit_window()
@@ -570,6 +594,7 @@ main :: proc() {
 			win.redraw = false
 			frame_build()
 			gfx_present(false)
+			access_tick()
 			#partial switch win.cursor {
 			case .Arrow: NS.Cursor.arrowCursor()->set()
 			case .IBeam: NS.Cursor.IBeamCursor()->set()

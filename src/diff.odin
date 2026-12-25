@@ -26,12 +26,17 @@ Diff :: struct {
 	jumped:  bool, // scrolled to the first change
 	jump:    int, // to the next or the previous one
 	shown:   time.Tick, // since when it is waited for
+	spoken:  Buffer, // both sides in one text, for VoiceOver
 }
 
 diff_free :: proc(d: ^Diff) {
 	diff_clear(d)
 	delete(d.rows)
 	delete(d.changed)
+	delete(d.spoken.text)
+	delete(d.spoken.lines)
+	delete(d.spoken.states)
+	delete(d.spoken.nest)
 	for &s in d.side {
 		delete(s.lines)
 		delete(s.states)
@@ -53,6 +58,7 @@ diff_clear :: proc(d: ^Diff) {
 	}
 	clear(&d.rows)
 	clear(&d.changed)
+	clear(&d.spoken.text)
 }
 
 side_line :: proc(s: ^Diff_Side, i: int) -> string {
@@ -100,6 +106,27 @@ diff_set :: proc(d: ^Diff, left, right: []u8) {
 			if r >= 0 do j += 1
 		}
 	}
+}
+
+diff_spoken :: proc(d: ^Diff) -> ^Buffer {
+	b := &d.spoken
+	if len(b.text) > 0 || len(d.rows) == 0 do return b
+	if len(b.lines) == 0 do buffer_init(b)
+	for i := 0; i < len(d.rows); {
+		end := i + 1
+		if d.changed[i] do for end < len(d.rows) && d.changed[end] do end += 1
+		for side in 0 ..< (d.changed[i] ? 2 : 1) do for row in d.rows[i:end] {
+			n := side == 0 ? row.l : row.r
+			if n < 0 do continue
+			if d.changed[i] do append(&b.text, side == 0 ? "Removed: " : "Added: ")
+			append(&b.text, side_line(&d.side[side], n))
+			append(&b.text, '\n')
+		}
+		i = end
+	}
+	b.anchor, b.cursor = 0, 0
+	index_lines(b.text[:], &b.lines)
+	return b
 }
 
 // Myers' greedy diff. Marks the lines of a and b that are common, in order.

@@ -12,7 +12,8 @@ def ratio(a, b):
     return (a + 0.05)/(b + 0.05)
 
 bad = 0
-for name in ("DARK", "LIGHT"):
+more, more_hue = (float(re.search(name + r" :: ([\d.]+)", src)[1]) for name in ("MORE", "MORE_HUE"))
+for name, strong in (("DARK", 0), ("LIGHT", 0), ("DARK", 1), ("LIGHT", 1)):
     body = src[src.index(f"{name} := Theme{{"):]
     body = body[:body.index("\n}\n")]
     colors = lambda s: [tuple(int(v, 16) for v in m) for m in re.findall(r"\{0x(\w\w), 0x(\w\w), 0x(\w\w), 255\}", s)]
@@ -20,6 +21,11 @@ for name in ("DARK", "LIGHT"):
     many = {k: colors(v) for k, v in re.findall(r"\b(\w+) = \{(\{.*?\})\}", body)}
     hues = colors(body[body.index("hue = {"):body.index("brackets")])
     tokens = colors(body[body.index("tokens = {"):])
+    if strong: # as theme_set() does it, for 7:1
+        one["bright"] = (255,)*3 if name == "DARK" else (0,)*3
+        mix = lambda c, much=more_hue: tuple(int(v + (b - v)*much) for v, b in zip(c, one["bright"]))
+        for k in ("text", "dim", "faint", "outline", "accent", "added", "modified", "deleted"): one[k] = mix(one[k], more)
+        hues, tokens, many["brackets"] = ([mix(c) for c in l] for l in (hues, tokens, many["brackets"]))
     rows = [one[k] for k in ("panel", "hover", "selected")]
     code = [one[k] for k in ("editor", "line", "selection", "match", "selected")] + many["diff"] + many["diff_strong"]
     checks = [(k, [one[k]], rows + [one["editor"], one["line"]], 4.5) for k in ("text", "dim", "added", "modified", "deleted")]
@@ -38,6 +44,7 @@ for name in ("DARK", "LIGHT"):
         ("bracket", many["brackets"], [one["editor"], one["line"]], 4.5),
     ]
     for what, fg, bg, least in checks:
+        if strong: least = {4.5: 7, 4: 5, 3: 4.5}[least]
         worst = min((ratio(f, b), f, b) for f in fg for b in bg)
         if worst[0] < least:
             bad += 1

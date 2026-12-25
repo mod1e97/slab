@@ -41,7 +41,7 @@ Quad :: struct {
 #assert(size_of(Quad) == 32)
 
 ATLAS_SIZE :: 1024
-MAX_QUADS :: 48 * 1024
+MAX_QUADS :: 96 * 1024
 
 Font :: struct {
 	ct:        CT.FontRef,

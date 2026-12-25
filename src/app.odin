@@ -31,7 +31,7 @@ Pal_Item :: struct {
 	repo:  ^Repo,
 	create: bool, // a branch that is not there yet
 }
-Menu :: enum {None, Tree, Tab}
+Menu :: enum {None, Tree, Tab, Change, File, Commit}
 Ask :: enum {None, Discard, Discard_All, Trash, Replace_All}
 
 app: struct {
@@ -103,7 +103,10 @@ app: struct {
 	drag_from:    f32,
 	menu:         Menu,
 	ask:          Ask,
-	target:       string, // path the menu or question is about
+	target:       string, // path the menu or question is about, or a commit
+	picked:       struct {repo: ^Repo, at: int, staged: bool}, // the change on the current row of source control
+	log_row:      int, // the first row of the commits in that list
+	no_message:   bool, // a commit was asked for without one
 	notice:       string,
 	notice_until: time.Tick, // zero stays until it is closed
 	notice_bad:   bool, // something failed
@@ -198,10 +201,10 @@ open_file :: proc(path: string, preview := false) -> ^Buffer {
 		if !preview do app.tabs[i].preview = false
 		return t.buf
 	}
-	b := buffer_open(path)
+	b, err := buffer_open(path)
 	if b == nil {
 		rel := under(path, app.root) ? path[len(app.root) + 1:] : path
-		notify(fmt.tprintf(os.exists(path) ? "Could not open %s, it cannot be read" : "Could not open %s, it no longer exists", rel), bad = true)
+		notify(fmt.tprintf("Could not open %s: %s", rel, error_text(err)), bad = true)
 		return nil
 	}
 	add_tab({buf = b, preview = preview})
@@ -404,20 +407,7 @@ app_tick :: proc() {
 	// native menus and questions run their own event loop, so they wait until the frame is done
 	menu, ask := app.menu, app.ask
 	app.menu, app.ask = .None, .None
-	switch menu {
-	case .None:
-	case .Tree: tree_menu(app.target)
-	case .Tab:
-		switch popup_menu({"Close", "Close Others", "Close All", "", "Reveal in Finder"}) {
-		case 0: close_tab(app.active)
-		case 1:
-			for i := len(app.tabs) - 1; i >= 0; i -= 1 do if i != app.active do close_tab(i)
-		case 2:
-			for i := len(app.tabs) - 1; i >= 0; i -= 1 do close_tab(i)
-		case 4: if b := active_buffer(); b != nil do reveal_in_finder(b.path)
-		}
-		win.redraw = true
-	}
+	if menu != .None do context_menu(menu, strings.clone(menu == .Tab ? active_path() : app.target, context.temp_allocator))
 	switch ask {
 	case .None:
 	case .Trash: ask_trash(app.target)
@@ -464,13 +454,13 @@ ask_discard :: proc(all: bool, path: string) {
 	}
 	n := len(trash) + len(restore) - 3
 	if n == 0 {
-		if inner do notify("Nothing discarded, that is a repository of its own")
+		if inner do notify("Nothing was discarded. This is a repository of its own.")
 		return
 	}
 	title := n == 1 ? fmt.tprintf("Discard the changes in “%s”?", base_name(len(trash) == 1 ? trash[0] : restore[3])) : fmt.tprintf("Discard the changes in %d files?", n)
 	detail := len(restore) == 3 ? "Untracked files are moved to the Trash." : len(trash) > 0 ? "Edits to tracked files are lost for good. Untracked files are moved to the Trash." : "This cannot be undone."
 	if app.multi do detail = fmt.tprintf("In %s. %s", app.git.name, detail)
-	if !confirm(title, detail, "Discard") || git_busy() do return
+	if !confirm(title, detail, "Discard", lost = len(restore) > 3) || git_busy() do return
 	save_all()
 	for t in trash do if !move_to_trash(t) do notify(fmt.tprintf("Could not move %s to the Trash", base_name(t)), bad = true)
 	if len(restore) > 3 do git_op(app.git, "Discard", restore[:])
@@ -506,22 +496,57 @@ reveal_in_finder :: proc(path: string) {
 	run("/", {"/usr/bin/open", "-R", path}, env = nil)
 }
 
-tree_menu :: proc(path: string) {
+// The menu of a row or a tab. target is its path, or the commit.
+context_menu :: proc(menu: Menu, target: string) {
 	win.redraw = true
-	is_root := path == app.root
-	folder := os.is_dir(path) ? path : dir_name(path)
-	items := []string{"New File…", "New Folder…", "", "Reveal in Finder", "Copy Path", "Copy Relative Path", "", "Rename…", "Move to Trash"}
-	switch popup_menu(is_root ? items[:5] : items) {
-	case 0: open_palette(.New_File, folder)
-	case 1: open_palette(.New_Folder, folder)
-	case 3: reveal_in_finder(path)
-	case 4: clipboard_set(path)
-	case 5:
-		r := app.multi ? repo_of(path) : nil
-		clipboard_set(path[len(r != nil && path != r.path ? r.path : app.root) + 1:])
-	case 7: open_palette(.Rename, path)
-	case 8: ask_trash(path)
+	names := make([dynamic]string, context.temp_allocator)
+	inside := target != app.root && under(target, app.root)
+	there := menu != .Commit && os.exists(target)
+	switch menu {
+	case .None:
+	case .Tree: append(&names, "New File…", "New Folder…", "")
+	case .Tab: append(&names, "Close", "Close Others", "Close All", "")
+	case .Commit: append(&names, "Copy Hash")
+	case .File: if there do append(&names, "Open File", "")
+	case .Change:
+		if there && !os.is_dir(target) do append(&names, "Open File", "")
+		_, c := current_change()
+		append(&names, app.picked.staged ? "Unstage" : "Stage")
+		if !app.picked.staged && !is_conflict(c) do append(&names, "Discard Changes…")
+		append(&names, "")
 	}
+	if there do append(&names, "Reveal in Finder")
+	if menu != .Commit do append(&names, "Copy Path")
+	if menu != .Commit && inside do append(&names, "Copy Relative Path")
+	if menu == .Tree && inside do append(&names, "", "Rename…", "Move to Trash…")
+	i := popup_menu(names[:])
+	if i < 0 do return
+	folder := os.is_dir(target) ? target : dir_name(target)
+	switch names[i] {
+	case "New File…": open_palette(.New_File, folder)
+	case "New Folder…": open_palette(.New_Folder, folder)
+	case "Close": close_tab(app.active)
+	case "Close Others": command(.Close_Others)
+	case "Close All": command(.Close_All)
+	case "Copy Hash": clipboard_set(target)
+	case "Open File": open_file(target)
+	case "Stage": command(.Stage)
+	case "Unstage": command(.Unstage)
+	case "Discard Changes…": command(.Discard)
+	case "Reveal in Finder": reveal_in_finder(target)
+	case "Copy Path": clipboard_set(target)
+	case "Copy Relative Path":
+		r := app.multi ? repo_of(target) : nil
+		clipboard_set(target[len(r != nil && target != r.path ? r.path : app.root) + 1:])
+	case "Rename…": open_palette(.Rename, target)
+	case "Move to Trash…": ask_trash(target)
+	}
+}
+
+active_path :: proc() -> string { // of the open file or diff
+	if app.active >= len(app.tabs) do return ""
+	t := app.tabs[app.active]
+	return t.buf != nil ? t.buf.path : t.diff.path
 }
 
 // Saves everything. Returns false when the user wants to stay.
@@ -529,7 +554,7 @@ app_shutdown :: proc() -> bool {
 	for sync.atomic_load(&jobs.writing) do time.sleep(time.Millisecond)
 	save_all()
 	for t in app.tabs do if b := t.buf; b != nil && b.dirty {
-		if !confirm(fmt.tprintf("“%s” is not saved", base_name(b.path)), b.conflict ? "It also changed on disk. Overwrite it with your version?" : "The file could not be written. Quit and lose the edits?", b.conflict ? "Overwrite" : "Quit") do return false
+		if !confirm(fmt.tprintf("“%s” is not saved", base_name(b.path)), b.conflict ? "It also changed on disk. Overwrite it with your version?" : "The file could not be written. Quit and lose the edits?", b.conflict ? "Overwrite" : "Quit", lost = true) do return false
 		if b.conflict do buffer_save(b, force = true)
 	}
 	if app.root != "" do session_save()
@@ -789,7 +814,7 @@ replace_one :: proc(all: bool) {
 	b.group += 1
 	edit(b, first, end, strings.to_string(sb))
 	b.group += 1
-	notify(fmt.tprintf("Replaced %d occurrence%s", n, n == 1 ? "" : "s"))
+	notify(fmt.tprintf("Replaced %d match%s", n, n == 1 ? "" : "es"))
 }
 
 // --- git commands
@@ -798,13 +823,13 @@ commit_now :: proc() {
 	msg := strings.trim_space(string(app.commit.text[:]))
 	if app.git.status == nil || len(app.git.status.changes) == 0 do return
 	if msg == "" {
-		notify("Write a commit message first")
+		app.no_message = true // the field says so
 		app.focus = .Commit
 		return
 	}
 	for t in app.tabs do if t.buf != nil && t.buf.conflict && repo_of(t.buf.path) == app.git {
 		open_file(strings.clone(t.buf.path, context.temp_allocator))
-		notify(fmt.tprintf("%s changed on disk. Choose which version to keep, then commit", base_name(t.buf.path)), bad = true)
+		notify(fmt.tprintf("%s changed on disk. Choose which version to keep, then commit.", base_name(t.buf.path)), bad = true)
 		return
 	}
 	save_all()
@@ -828,10 +853,32 @@ sync_now :: proc() {
 	else do git_op(app.git, "Sync", {"push"})
 }
 
+stage :: proc(r: ^Repo, c: Change, on: bool) {
+	if on {
+		save_all()
+		git_op(r, "Stage", {"add", "-A", "--", c.path})
+	} else if c.old != "" do git_op(r, "Unstage", {"reset", "-q", "--", c.path, c.old})
+	else do git_op(r, "Unstage", {"reset", "-q", "--", c.path})
+}
+
+// What the commands for one changed file are about: the current row of source control, else the open file or diff.
+current_change :: proc() -> (r: ^Repo, c: Change) {
+	if app.view == .Git && (app.focus == .List || app.focus == .Control && app.control_row) {
+		r = app.picked.repo
+		if r == nil || r.status == nil || app.picked.at >= len(r.status.changes) do return nil, {}
+		return r, r.status.changes[app.picked.at]
+	}
+	path := active_path()
+	r = repo_of(path)
+	if r != nil && r.status != nil do for f in r.status.changes do if f.path == path[min(len(r.path) + 1, len(path)):] do return r, f
+	return nil, {}
+}
+
 // The commands of the menu bar that have no key everywhere. Without run it only says whether there is something to do.
-Command :: enum {New_Folder, Rename, Trash, Reveal, Replace, Replace_All, Replace_In_Files, Match_Case, Commit, Sync, Branches, Stage_All, Unstage_All, Discard_All}
+Command :: enum {New_Folder, Rename, Trash, Reveal, Replace, Replace_All, Replace_In_Files, Match_Case, Commit, Sync, Branches, Stage, Unstage, Discard, Stage_All, Unstage_All, Discard_All, Refresh, Collapse_All, Close_Others, Close_All}
 
 command :: proc(c: Command, run := true) -> (ok: bool) {
+	if run && app.pal_mode != .None do close_palette()
 	path: string // the selected row of the tree when that has the keyboard, else the open file
 	if app.focus == .List && app.view == .Files {
 		if i := app.row[.Files]; i < len(app.tree) do path = app.tree[i].path
@@ -846,6 +893,7 @@ command :: proc(c: Command, run := true) -> (ok: bool) {
 	case .Trash:
 		if ok = path != ""; ok && run do ask_trash(path)
 	case .Reveal:
+		if path == "" do path = strings.clone(active_path(), context.temp_allocator)
 		if ok = path != ""; ok && run do reveal_in_finder(path)
 	case .Replace, .Replace_All:
 		b := active_buffer()
@@ -867,6 +915,31 @@ command :: proc(c: Command, run := true) -> (ok: bool) {
 		if ok = st != nil; ok && run do sync_now()
 	case .Branches:
 		if ok = st != nil; ok && run do open_palette(.Branches)
+	case .Stage, .Unstage, .Discard:
+		r, f := current_change()
+		if ok = r != nil && (c == .Stage ? f.y != ' ' : !is_conflict(f) && (c == .Discard ? f.y != ' ' : f.x != ' ' && f.x != '?')); ok && run {
+			if c == .Discard {
+				delete(app.target)
+				app.target = strings.clone(f.path)
+				set_repo(r)
+				app.ask = .Discard
+			} else do stage(r, f, c == .Stage)
+		}
+	case .Refresh:
+		if ok = app.git.path != ""; ok && run {
+			if st != nil && st.upstream != "" do git_op(app.git, "Fetch", {"fetch"})
+			refresh_git(app.git)
+		}
+	case .Collapse_All:
+		if ok = app.view == .Files && len(app.expanded) > 0; ok && run {
+			for k in app.expanded do delete(k)
+			clear(&app.expanded)
+			tree_build()
+		}
+	case .Close_Others:
+		if ok = len(app.tabs) > 1; ok && run do for i := len(app.tabs) - 1; i >= 0; i -= 1 do if i != app.active do close_tab(i)
+	case .Close_All:
+		if ok = len(app.tabs) > 0; ok && run do for i := len(app.tabs) - 1; i >= 0; i -= 1 do close_tab(i)
 	case .Stage_All, .Discard_All, .Unstage_All:
 		if st != nil do for f in st.changes {
 			if c == .Unstage_All ? f.x != ' ' && f.x != '?' && !is_conflict(f) : f.y != ' ' do ok = true
@@ -889,14 +962,17 @@ key_applies :: proc(k: Key) -> bool {
 	switch k.r {
 	case 'n', 'p', 'e': return app.root != ""
 	case 'r': return app.multi
-	case 's': return b != nil && !b.binary
+	case 's': return b != nil && (b.dirty || b.conflict || b.save_error != nil)
 	case 't': return len(app.closed) > 0
 	case '/': return b != nil && !b.binary && app.focus == .Editor
 	case 'f', 'h': return .Shift in k.mods ? app.root != "" : b != nil && !b.binary
 	case 'g':
 		if .Ctrl in k.mods do return .Shift in k.mods ? app.root != "" : b != nil && !b.binary
 		return diff || b != nil && len(app.find.text) > 0
-	case 'z', 'x', 'v': return focused() != nil && !focused().binary
+	case 'z':
+		f := focused()
+		return f != nil && (.Shift in k.mods ? f.edit_at < len(f.edits) : f.edit_at > 0)
+	case 'x', 'v': return focused() != nil && !focused().binary
 	case 'c', 'a': return diff || focused() != nil && !focused().binary
 	case '\t': return len(app.tabs) > 1
 	}
@@ -953,8 +1029,13 @@ show_view :: proc(v: View) {
 }
 
 zoom :: proc(to: f32) {
+	was := gfx.line_h
 	app.zoom = clamp(math.round(to*15), 9, 45)/15 // a step is one point of the code
 	gfx_fit(f32(gfx.px.x)/gfx.backing, f32(gfx.px.y)/gfx.backing, gfx.backing)
+	for t in app.tabs { // the same line stays on top
+		if t.buf != nil do t.buf.scroll *= gfx.line_h/was
+		if t.diff != nil do t.diff.scroll *= gfx.line_h/was
+	}
 }
 
 handle_key :: proc(k: Key) -> bool {
@@ -996,7 +1077,7 @@ handle_key :: proc(k: Key) -> bool {
 		return true
 	case 'n':
 		if app.root != "" do open_palette(.New_File, base_dir())
-		else do notify("Open a folder first, then the new file goes in it")
+		else do notify("Open a folder first. The new file goes in it.")
 		return true
 	case 'r':
 		if app.multi do open_palette(.Repos)
@@ -1023,6 +1104,7 @@ handle_key :: proc(k: Key) -> bool {
 		return true
 	case 'b':
 		if shift do break
+		if app.pal_mode != .None do close_palette()
 		app.side_hidden = !app.side_hidden
 		return true
 	case 'e':
@@ -1093,7 +1175,7 @@ handle_key :: proc(k: Key) -> bool {
 		switch k.code {
 		case KEY_RETURN, KEY_ENTER:
 			if app.focus == .Search_With && (cmd || alt) {
-				if can_replace() do app.ask = .Replace_All
+				if !git_busy() && can_replace() do app.ask = .Replace_All
 			} else do start_search()
 			return true
 		case KEY_DOWN:
@@ -1130,7 +1212,10 @@ handle_key :: proc(k: Key) -> bool {
 				d.anchor, d.cursor = 0, len(d.side[d.picked].text)
 				return true
 			}
+			if !d.binary && len(d.rows) > 0 && (shift || cmd && (k.code == KEY_LEFT || k.code == KEY_RIGHT)) && diff_key(d, k, int(page/gfx.line_h)) do return true
 			switch k.code {
+			case KEY_LEFT: d.scroll.x -= gfx.cell*4; return true
+			case KEY_RIGHT: d.scroll.x += gfx.cell*4; return true
 			case KEY_DOWN: d.scroll.y += gfx.line_h; return true
 			case KEY_UP: d.scroll.y -= gfx.line_h; return true
 			case KEY_PAGE_DOWN: d.scroll.y += page; return true

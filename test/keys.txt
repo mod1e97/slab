@@ -37,10 +37,12 @@ expect-focus Tab Files
 key esc
 key esc
 key shift+tab
+expect-focus Button Close tsconfig.json
+key shift+tab
 expect-focus Tab tsconfig.json, not saved yet
 key ctrl+enter
 wait
-expect-said menu Close, Close Others, Close All, , Reveal in Finder
+expect-said menu Close, Close Others, Close All, , Reveal in Finder, Copy Path, Copy Relative Path
 key esc
 key esc
 
@@ -63,7 +65,7 @@ expect-focus Button Replace All
 key shift+tab 3
 expect-focus Field Search in files
 key down
-expect-focus Row src/app.ts, 3 results
+expect-focus Row src/app.ts, 3 matches
 key down 2
 key enter
 expect-tab app.ts
@@ -139,7 +141,7 @@ expect one 2\nthree\n
 
 # the menu bar only offers what can be done
 key cmd+w
-expect-menu Reveal off
+expect-menu Reveal on
 view git
 expect-menu Commit on
 expect-menu Unstage_All off
@@ -167,3 +169,65 @@ type e
 key enter
 wait
 expect-tab e.txt
+
+# the sidebar can be too narrow for what a search found
+view search
+key cmd+shift+f
+key cmd+a
+type zzznomatch
+size 580 420
+wait
+expect-found
+size 1000 640
+
+# a command puts the palette away
+key cmd+p
+expect-focus Field Go to file, or :line
+menu Refresh
+wait
+key cmd+p
+key cmd+b
+wait
+key cmd+b
+
+# a diff with the keyboard: arrows scroll, shift selects, cmd goes to a side
+menu Close_All
+view git
+wait
+changes src/app.ts
+wait
+key cmd+left
+key shift+down
+key cmd+c
+key right 3
+key cmd+right
+key shift+right 6
+open README.md
+wait
+key cmd+a
+key cmd+v
+expect \tasync run(limit = 10): Promise<void> {\n
+
+# nothing is committed without a message, the field says so
+key cmd+z
+key esc
+key ctrl+tab
+menu Commit
+wait
+expect-focus Field Write a commit message first
+expect-state changes=5 ahead=2 hits=0 notice=
+type x
+wait
+expect-focus Field Message (⌘↩ to commit on “main”)
+
+# what is in the menu of a change, and Stage from it
+key shift+ctrl+g
+key home
+key down
+pick Stage
+key ctrl+enter
+wait
+expect-said menu Open File, , Stage, Discard Changes…, , Reveal in Finder, Copy Path, Copy Relative Path
+expect-menu Unstage_All on
+menu Close_Others
+wait

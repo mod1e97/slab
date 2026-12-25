@@ -16,6 +16,7 @@ wait
 expect-said AXFocusedUIElementChanged
 expect-access AXTabGroup Open Files
 expect-access AXTabGroup Sidebar
+expect-access AXButton Close t.txt +press
 expect-access AXRadioButton t.txt on +press +menu
 expect-access AXTextArea t.txt 13 +select
 expect-line 0 0 0+0 one 🙂 é
@@ -56,6 +57,9 @@ key cmd+z
 # a diff is one text
 view git
 wait
+expect-access AXOutline Changes
+expect-access AXOutline Commits
+expect-rows commits 5 5
 changes src/app.ts
 wait
 expect-said AXFocusedUIElementChanged

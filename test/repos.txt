@@ -111,10 +111,13 @@ expect-file site/src/index.ts pin in site\n
 expect-file notes/todo.md needle in notes\n
 expect-counts shop=1 shop-api=1 site=1
 
-# switching narrows the search again, and Replace All touches only that repository
+# switching keeps the search as wide as it is; when it is narrow Replace All touches only that repository
 key cmd+r
 type sit
 key enter
+wait
+click -47 78
+wait
 key cmd+shift+f
 key cmd+a
 type pin

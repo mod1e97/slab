@@ -564,7 +564,7 @@ repos_pump :: proc() {
 // Runs git commands one after the other, stopping at the first failure.
 git_busy :: proc() -> bool { // one command at a time, and never drop one silently
 	if app.op_running == "" do return false
-	notify(fmt.tprintf("%s is still running, try again", app.op_running))
+	notify(fmt.tprintf("%s is still running. Try again when it is done.", app.op_running))
 	return true
 }
 
@@ -608,13 +608,13 @@ start_search :: proc(like: ^Job = nil) {
 }
 
 can_replace :: proc() -> bool { // only what the list shows, so never while it is out of date
-	return app.results != nil && app.results.hit_count > 0 && !app.searching && app.search_due == {}
+	return app.results != nil && app.results.hit_count > 0 && app.op_running == "" && !app.searching && app.search_due == {}
 }
 
 // Replaces one hit, one file, or everything found. Files are matched again as they are now, the results may be old.
 // Open files change through their buffer, the others in a job. One hit or one file opens a tab, so it can be undone.
 replace_in_files :: proc(only: ^File_Hits = nil, hit: ^Hit = nil) {
-	if !can_replace() || git_busy() do return
+	if git_busy() || !can_replace() do return
 	from := app.results
 	j := job_make(.Replace, from.repo)
 	a := virtual.arena_allocator(&j.arena)
@@ -730,9 +730,9 @@ replace_closed :: proc(j: ^Job) { // the files that are not open, on a thread
 replace_done :: proc(j: ^Job) {
 	count, files, failed := j.n, j.changed, j.failed
 	msg := count == 0 ? "Nothing replaced" : fmt.tprintf("Replaced %d match%s in %d file%s", count, count == 1 ? "" : "es", files, files == 1 ? "" : "s")
-	if failed == 1 do msg = fmt.tprintf("%s. Could not change %s: %s", msg, j.text, j.message)
-	if failed > 1 do msg = fmt.tprintf("%s. Could not change %d files, such as %s: %s", msg, failed, j.text, j.message)
-	if count == 0 && failed == 0 do msg = "The files have changed, searching again"
+	if failed == 1 do msg = fmt.tprintf("%s. Could not change %s: %s.", msg, j.text, j.message)
+	if failed > 1 do msg = fmt.tprintf("%s. Could not change %d files, such as %s: %s.", msg, failed, j.text, j.message)
+	if count == 0 && failed == 0 do msg = "The files have changed. Searching again."
 	notify(msg, bad = failed > 0)
 	app.disk_files = true
 	refresh_git(len(j.names) > 0 ? nil : repo_of(j.repo), log = false)
@@ -1004,7 +1004,6 @@ set_repo :: proc(r: ^Repo) {
 	job_free(app.files)
 	job_free(app.branches)
 	app.files, app.branches = nil, nil
-	app.search_all = false
 	win.redraw = true
 	wake_main() // the next turn starts the jobs it needs
 }
@@ -1189,7 +1188,7 @@ session_load :: proc() {
 		case "tab":
 			f := strings.split_n(value, " ", 4, context.temp_allocator)
 			if len(f) != 4 || !os.is_file(f[3]) do continue
-			b := buffer_open(f[3])
+			b, _ := buffer_open(f[3])
 			if b == nil do continue
 			b.cursor = snap(b, parse_uint(f[1]))
 			b.anchor = b.cursor

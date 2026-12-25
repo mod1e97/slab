@@ -17,6 +17,7 @@ import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
 
 test_confirm: bool // the answer to every question
+test_pick: string // what is chosen in every menu
 
 test_run :: proc(script: string) {
 	data, err := os.read_entire_file(script, context.allocator)
@@ -153,9 +154,9 @@ test_run :: proc(script: string) {
 			for l in strings.split_lines(tree, context.temp_allocator) do if strings.trim_space(l) == rest do found = true
 			check(n, "access", found ? rest : tree, rest, &failed)
 		case "expect-rows": // how many VoiceOver is told of, and how many of them it can go to now
-			list := (^NS.Object)(access_object(app.pal_mode != .None ? PAL_LIST : SIDE_LIST))
+			list := (^NS.Object)(access_object(app.pal_mode != .None ? PAL_LIST : strings.has_prefix(rest, "commits ") ? COMMITS : SIDE_LIST))
 			got := fmt.tprintf("%d %d", intrinsics.objc_send(int, list, "accessibilityRowCount"), int(intrinsics.objc_send(^NS.Array, list, "accessibilityRows")->count()))
-			check(n, "rows", got, rest, &failed)
+			check(n, "rows", got, strings.trim_prefix(rest, "commits "), &failed)
 		case "menu", "expect-menu": // a command of the menu bar, and whether it is enabled
 			name, _, want := strings.partition(rest, " ")
 			c, _ := reflect.enum_from_name(Command, name)
@@ -202,6 +203,7 @@ test_run :: proc(script: string) {
 		case "commit": commit_now()
 		case "sync": sync_now()
 		case "confirm": test_confirm = rest == "yes"
+		case "pick": test_pick = rest
 		case "discard": ask_discard(rest == "", rest)
 		case "trash": ask_trash(strings.concatenate({app.root, "/", rest}, context.temp_allocator))
 		case "rename": open_palette(.Rename, strings.concatenate({app.root, "/", rest}, context.temp_allocator))
@@ -315,7 +317,7 @@ test_access_tree :: proc(list: ^NS.Array, sb: ^strings.Builder, depth: int) {
 			if intrinsics.objc_send(bool, obj, "isAccessibilitySelectorAllowed:", ObjC.sel_registerName(a[0])) do fmt.sbprintf(sb, " +%s", a[1])
 		}
 		strings.write_string(sb, "\n")
-		if role == "AXRow" || role == "AXOutline" || role == "AXTabGroup" do test_access_tree(intrinsics.objc_send(^NS.Array, obj, "accessibilityChildren"), sb, depth + 1)
+		if role == "AXRow" || role == "AXRadioButton" || role == "AXOutline" || role == "AXTabGroup" do test_access_tree(intrinsics.objc_send(^NS.Array, obj, "accessibilityChildren"), sb, depth + 1)
 	}
 }
 

@@ -4,6 +4,7 @@ package slab
 // handling of a thing sit next to each other.
 
 import "core:fmt"
+import "core:hash"
 import "core:math"
 import "core:os"
 import "core:strings"
@@ -43,7 +44,7 @@ DARK := Theme{
 		.Blue = {0x56, 0xa3, 0xfb, 255}, .Purple = {0xb9, 0x8d, 0xe0, 255}, .Orange = {0xe0, 0x9a, 0x4f, 255}, .Green = {0x6c, 0xc0, 0x8b, 255},
 		.Pink = {0xe6, 0x7f, 0x9b, 255}, .Cyan = {0x5f, 0xc4, 0xcf, 255}, .Yellow = {0xd9, 0xc3, 0x4a, 255}, .Red = {0xe8, 0x82, 0x62, 255},
 	},
-	brackets = {{0xef, 0xcf, 0x34, 255}, {0xc8, 0x82, 0xc5, 255}, {0x56, 0xa3, 0xfb, 255}},
+	brackets = {{0xef, 0xcf, 0x34, 255}, {0xd0, 0x94, 0xce, 255}, {0x64, 0xab, 0xfb, 255}},
 	tokens = {
 		.Text = {0xe6, 0xed, 0xf3, 255}, .Keyword = {0xff, 0x82, 0x79, 255}, .String = {0xa5, 0xd6, 0xff, 255}, .Number = {0x79, 0xc0, 0xff, 255},
 		.Comment = {0x9f, 0xa8, 0xb2, 255}, .Function = {0xd2, 0xa8, 0xff, 255}, .Type = {0xff, 0xa6, 0x57, 255}, .Const = {0x79, 0xc0, 0xff, 255},
@@ -65,7 +66,7 @@ LIGHT := Theme{
 		.Blue = {0x1a, 0x5f, 0xb8, 255}, .Purple = {0x7d, 0x42, 0xb0, 255}, .Orange = {0x98, 0x4c, 0x05, 255}, .Green = {0x1c, 0x6b, 0x37, 255},
 		.Pink = {0xab, 0x2a, 0x55, 255}, .Cyan = {0x0b, 0x64, 0x72, 255}, .Yellow = {0x74, 0x5a, 0x00, 255}, .Red = {0xa8, 0x34, 0x1c, 255},
 	},
-	brackets = {{0x80, 0x5e, 0x00, 255}, {0x96, 0x32, 0x92, 255}, {0x0b, 0x57, 0xb0, 255}},
+	brackets = {{0x76, 0x57, 0x00, 255}, {0x94, 0x31, 0x91, 255}, {0x0b, 0x57, 0xb0, 255}},
 	tokens = {
 		.Text = {0x1f, 0x23, 0x28, 255}, .Keyword = {0xb4, 0x1a, 0x26, 255}, .String = {0x0a, 0x30, 0x69, 255}, .Number = {0x05, 0x50, 0xae, 255},
 		.Comment = {0x54, 0x5d, 0x68, 255}, .Function = {0x68, 0x3b, 0xbe, 255}, .Type = {0x8c, 0x35, 0x00, 255}, .Const = {0x05, 0x50, 0xae, 255},
@@ -89,7 +90,7 @@ theme_set :: proc(dark, contrast: bool) {
 	}
 	for c in ([]^Color{&t.text, &t.dim, &t.faint, &t.outline, &t.accent, &t.added, &t.modified, &t.deleted}) do more(c, t.bright, MORE)
 	for &c in t.hue do more(&c, t.bright)
-	for &c in t.brackets do more(&c, t.bright)
+	for &c in t.brackets do more(&c, t.bright, 0.5)
 	for &c in t.tokens do more(&c, t.bright, 0.5)
 	t.border, t.edge, t.guide, t.thumb, t.off = t.outline, t.outline, theme.edge, t.dim, theme.outline
 	strong = t
@@ -124,6 +125,7 @@ ui :: proc() {
 	// What lies above the rest takes the mouse from it.
 	mouse, pressed, right, middle, scroll := input.mouse, input.pressed, input.right_pressed, input.middle_pressed, input.scroll
 	if app.focus != .Palette do app.pal_mode = .None // a command went elsewhere
+	if app.focus != .Commit || len(app.commit.text) > 0 do app.no_message = false
 	pal := app.pal_mode != .None
 	covered := pal || app.notice != "" && app.drag == nil && inside(app.notice_at, mouse)
 	if covered do input.mouse, input.pressed, input.right_pressed, input.middle_pressed, input.scroll = {-1, -1}, false, false, false, {}
@@ -245,7 +247,9 @@ scrollbar :: proc(r: Rect, value: ^f32, content: f32, across := false) { // draw
 	if app.drag == value do color.a = 200
 	else if !hot(r) do color.a /= 2
 	at := value^/limit*(long - size)
-	fill(across ? Rect{r.x + at, r.y + r.h - 9, size, 7} : Rect{r.x + r.w - 9, r.y + at, 7, size}, color, 3)
+	bar := across ? Rect{r.x, r.y + r.h - 10, r.w, 10} : Rect{r.x + r.w - 10, r.y, 10, r.h}
+	wide: f32 = app.drag == value || app.drag == nil && hot(bar) ? 8 : 4 // thin, so it covers little, until it is reached for
+	fill(across ? Rect{r.x + at, r.y + r.h - wide - 1, size, wide} : Rect{r.x + r.w - wide - 1, r.y + at, wide, size}, color, wide*0.5)
 }
 
 // Text that is not the name of something else: VoiceOver reads it when it appears, unless it is quiet.
@@ -269,10 +273,12 @@ FIELD_LINE :: 18
 // A text field. The UI font is proportional, so positions are measured.
 field_ui :: proc(b: ^Buffer, r: Rect, focus: Focus, hint: string) {
 	on := app.focus == focus
+	missing := on && focus == .Commit && app.no_message
+	hint := missing ? "Write a commit message first" : hint
 	it := add_item(r, hint, .Field)
 	it.focus, it.buf = focus, b
 	fill(r, theme.field, 4)
-	outline(r, on ? theme.accent : theme.outline, 4, on ? 2 : 1)
+	outline(r, missing ? theme.deleted : on ? theme.accent : theme.outline, 4, on ? 2 : 1)
 	in_ := Rect{r.x + 7, r.y + 3, r.w - 14, r.h - 6}
 	old := push_clip(in_); defer gfx.clip = old
 	x_of :: proc(b: ^Buffer, pos: int) -> f32 {
@@ -307,7 +313,7 @@ field_ui :: proc(b: ^Buffer, r: Rect, focus: Focus, hint: string) {
 	if on do b.scroll.y = clamp(b.scroll.y, f32(cl + 1)*FIELD_LINE - in_.h, f32(cl)*FIELD_LINE)
 	b.scroll.y = clamp(b.scroll.y, 0, max(f32(len(b.lines))*FIELD_LINE - in_.h, 0))
 
-	if len(b.text) == 0 && !(on && win.marked != "") do text(FONT_UI, hint, in_.x, top, FIELD_LINE, theme.faint, in_.x + in_.w)
+	if len(b.text) == 0 && !(on && win.marked != "") do text(FONT_UI, hint, in_.x, top, FIELD_LINE, missing ? theme.deleted : theme.faint, in_.x + in_.w)
 	b.drawn = {in_.x - b.scroll.x, top - b.scroll.y}
 	lo, hi := selection(b)
 	for l in 0 ..< len(b.lines) {
@@ -395,6 +401,7 @@ tabs_ui :: proc(r: Rect) {
 	if r.w != width_was do app.tab_reveal = true
 	width_was = r.w
 	r := r
+	if len(app.tabs) == 0 do return
 	fill(r, theme.panel)
 	fill({r.x, r.y + r.h - 1, r.w, 1}, theme.border)
 	title :: proc(t: Tab) -> string {return t.buf != nil ? base_name(t.buf.path) : fmt.tprintf("%s (%s)", base_name(t.diff.path), t.diff.label)}
@@ -410,7 +417,7 @@ tabs_ui :: proc(r: Rect) {
 	}
 	if total > r.w {
 		r.w -= 32
-		if icon_button("chevron.down", "All Open Files", {r.x + r.w + 4, r.y + 5, 24, 24}, 11, keys = "⌘P") do open_palette(.Files)
+		if icon_button("chevron.down", "Go to File", {r.x + r.w + 4, r.y + 5, 24, 24}, 11, keys = "⌘P") do open_palette(.Files)
 	}
 	if total > r.w do fill({r.x + r.w, r.y, 1, r.h}, theme.border)
 	if app.tab_reveal do app.tab_scroll = clamp(app.tab_scroll, active_x + active_w - r.w, active_x)
@@ -439,9 +446,10 @@ tabs_ui :: proc(r: Rect) {
 		end := text(t.preview ? FONT_UI_ITALIC : FONT_UI, title(t), tr.x + 32, tr.y, tr.h, color, tr.x + 32.5 + TAB_TEXT, middle = true)
 		if repo := tab_repo(t); repo != "" do text(FONT_SMALL, repo, end + 8, tr.y, tr.h, theme.dim)
 		cr := Rect{tr.x + tr.w - 29, tr.y + 6, 24, 24}
-		if dirty && !hot(cr) do fill({cr.x + 8, cr.y + 8, 8, 8}, theme.text, 4)
+		dot := dirty && !hot(cr) // until the cross is wanted
+		if dot && !on && !hot(tr) do icon("circle.fill", cr, theme.dim, 8)
 		else if on || hot(tr) {
-			if icon_button("xmark", fmt.tprintf("Close %s", base_name(path)), cr, 9, keys = on ? "⌘W" : "") {
+			if icon_button(dot ? "circle.fill" : "xmark", fmt.tprintf("Close %s", base_name(path)), cr, dot ? 8 : 9, keys = on ? "⌘W" : "") {
 				close = i
 				continue
 			}
@@ -541,6 +549,7 @@ status_ui :: proc(r: Rect) {
 		}
 	}
 	if app.op_running != "" do x = say(FONT_SMALL, fmt.tprintf("%s…", app.op_running), x + 7, r.y, r.h, theme.text)
+	else if b := active_buffer(); app.leave && b != nil && !b.binary do x = say(FONT_SMALL, "Tab leaves the text", x + 7, r.y, r.h, theme.text)
 	if b := active_buffer(); b != nil && !b.binary {
 		line := line_at(b, b.cursor)
 		lo, hi := selection(b)
@@ -563,6 +572,7 @@ notice_ui :: proc() {
 	lines := strings.split_lines(app.notice, context.temp_allocator)
 	if most := clamp(int(gfx.size.y*0.4/18), 3, 12); len(lines) > most { // what failed, and the end of what git said. Copy has it all
 		lines[len(lines) - most] = lines[0]
+		lines[len(lines) - most + 1] = "…"
 		lines = lines[len(lines) - most:]
 	}
 	left: f32 = app.notice_bad ? 40 : 14
@@ -689,6 +699,9 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 	}
 	pad: f32 // room above the first line, so that a match is never behind the panel
 	if app.find_open do pad = clamp(find_ui(r), 0, max(r.h - 4*gfx.line_h, 0)) // takes its clicks first, drawn again on top below
+	@(static) pad_was: f32
+	if pad > pad_was && b.scroll.y <= 0 do b.scroll.y = -pad // the panel opened over the first lines
+	pad_was = pad
 
 	old := push_clip(r); defer gfx.clip = old
 	lh, cell := gfx.line_h, gfx.cell
@@ -803,7 +816,9 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 			}
 		}
 		if lo < hi && lo <= start + len(s) && hi > start do mark_range(s, max(lo - start, 0), min(hi - start, len(s)), x0, y, theme.selection, hi > start + len(s))
-		for p in ([2]int{bracket, partner}) do if p >= start && p < start + len(s) && partner >= 0 do mark_range(s, p - start, p - start + 1, x0, y, theme.selected)
+		for p in ([2]int{bracket, partner}) do if p >= start && p < start + len(s) && partner >= 0 {
+			outline({x0 + f32(col_of(s, p - start))*cell - 1, y, cell + 2, lh}, theme.dim, 2, 1)
+		}
 
 		code_line(b.lang, s, b.states[l], x0, y, depth)
 		depth += int(b.nest[l])
@@ -818,7 +833,8 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 			}
 			if app.blame != nil && app.blame.ok && app.blame.message != "" && app.blame.n == l + 1 && !b.dirty {
 				end := x0 + f32(col_of(s, len(s)) + 4)*cell
-				text(FONT_SMALL, app.blame.message, end, y, lh, theme.faint, r.x + r.w - 16)
+				right := r.x + r.w - 16
+				if right - end >= min(text_width(FONT_SMALL, app.blame.message), 120) do text(FONT_SMALL, app.blame.message, end, y, lh, theme.faint, right)
 			}
 		}
 		gfx.clip = saved
@@ -951,6 +967,16 @@ row_clicked :: proc(r: Rect) -> bool {
 	return true
 }
 
+// The right button on a row opens a menu about a file, or about a commit.
+row_menu :: proc(it: ^Item, r: Rect, menu: Menu, dir, name: string) {
+	it.menu = true
+	if !input.right_pressed || !hot(r) do return
+	delete(app.target)
+	app.target = dir == "" ? strings.clone(name) : strings.concatenate({dir, "/", name})
+	app.menu = menu
+	app.row[app.view] = item_row
+}
+
 find_ui :: proc(r: Rect, draw := false) -> f32 { // the height it covers
 	w := min(f32(480), r.w - 24)
 	narrow := w < 380 // the buttons go below the fields
@@ -974,20 +1000,24 @@ find_ui :: proc(r: Rect, draw := false) -> f32 { // the height it covers
 	x := narrow ? p.x + 14 : p.x + fw + 16
 	top := narrow ? p.y + 38 : p.y + 8 // of the arrows
 	low := narrow ? p.y + 101 : p.y + 38
-	@(static) found: int // by the last frame
+	@(static) found, at: int // by the last frame
 	if draw {
 		b := active_buffer()
 		needle := string(app.find.text[:])
 		if !app.match_case do needle = strings.to_lower(needle, context.temp_allocator)
-		at := 0
 		lo, _ := selection(b)
-		found = 0
-		for i := find_next(b.text[:], needle, 0, app.match_case); i >= 0 && found < 1000; i = find_next(b.text[:], needle, i + len(needle), app.match_case) {
-			found += 1
-			if i == lo do at = found
+		Known :: struct {b: ^Buffer, lo, size, edit_at, group: int, needle: u32, match_case: bool}
+		@(static) known: Known // a big file is only searched again when something changed
+		if now := (Known{b, lo, len(b.text), b.edit_at, b.group, hash.fnv32a(app.find.text[:]), app.match_case}); now != known {
+			known = now
+			found, at = 0, 0
+			for i := find_next(b.text[:], needle, 0, app.match_case); i >= 0 && found < 1000; i = find_next(b.text[:], needle, i + len(needle), app.match_case) {
+				found += 1
+				if i == lo do at = found
+			}
 		}
 		more := found == 1000 ? "+" : ""
-		s := needle == "" ? "" : found == 0 ? "No results" : at > 0 ? fmt.tprintf("%d of %d%s", at, found, more) : fmt.tprintf("%d%s found", found, more)
+		s := needle == "" ? "" : found == 0 ? "No matches" : at > 0 ? fmt.tprintf("%d of %d%s", at, found, more) : fmt.tprintf("%d%s found", found, more)
 		say(FONT_SMALL, s, x, top - 1, 26, found == 0 ? theme.modified : theme.dim, x + 78)
 	}
 	if narrow do x = p.x + 8
@@ -1034,33 +1064,44 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 		return
 	}
 	if d.binary {
-		s := "This is a binary file, so it is not shown."
+		s := "This is a binary file, so it is not shown"
 		say(FONT_UI, s, r.x + (r.w - text_width(FONT_UI, s))*0.5, r.y, r.h, theme.dim)
 		if open do open_file(strings.clone(d.path, context.temp_allocator))
 		return
 	}
 	lh := gfx.line_h
-	content := f32(len(d.rows))*lh + r.h*0.5
-	at_row := clamp(int(d.scroll.y/lh) + 3, 0, max(len(d.rows) - 1, 0))
-	if !d.jumped && len(d.rows) > 0 {
+	fits := int(r.h/lh) // rows
+	limit := f32(max(len(d.rows) <= fits ? 0 : len(d.rows) - fits/2, 0))*lh // the last row can go up to the middle
+	content := limit + r.h
+	opened := !d.jumped && len(d.rows) > 0
+	if opened {
 		d.jumped = true
-		jump, at_row = 1, -1
-	}
-	if jump != 0 {
-		for i := at_row + jump; i >= 0 && i < len(d.rows); i += jump {
-			if d.changed[i] && (i == 0 || !d.changed[i - 1]) && (at_row < 0 || i != at_row) {
-				d.scroll.y = f32(i - 3)*lh
-				break
-			}
-		}
+		d.at, jump = -1, 1
+	} else if top := int(d.scroll.y/lh); d.at < top || d.at > top + fits do d.at = jump > 0 ? top - 1 : top // it was scrolled away
+	if jump != 0 do for i := d.at + jump; i >= 0 && i < len(d.rows); i += jump {
+		if !d.changed[i] || i > 0 && d.changed[i - 1] do continue
+		d.at = i
+		d.scroll.y = opened && i < fits - 3 ? 0 : f32(i - 3)*lh
+		d.picked = d.rows[i].r >= 0 ? 1 : 0
+		d.cursor = d.side[d.picked].lines[d.picked == 1 ? d.rows[i].r : d.rows[i].l]
+		d.anchor = d.cursor
+		diff_tell(d)
+		break
 	}
 	old := push_clip(r); defer gfx.clip = old
+	if d.follow {
+		row, _ := diff_row(d, d.picked, line_index(d.side[d.picked].lines[:], d.cursor))
+		d.scroll.y = clamp(d.scroll.y, f32(row + 2)*lh - r.h, f32(row)*lh)
+	}
 	scroll_in(r, &d.scroll.y, content)
 	half_of :: proc(w: f32) -> f32 {
 		return math.floor(clamp(w*(app.diff_split > 0 ? app.diff_split : 0.5), min(150, w*0.5), max(w - 150, w*0.5)))
 	}
-	on_split := drag_split(r, half_of(r.w), &app.diff_split, false)
-	half := half_of(r.w)
+	// a new or deleted file has one side, which gets all the room
+	half := len(d.side[0].text) == 0 && len(d.side[1].text) > 0 ? 0 : len(d.side[1].text) == 0 && len(d.side[0].text) > 0 ? r.w : -1
+	on_split := half < 0 && drag_split(r, half_of(r.w), &app.diff_split, false)
+	both := half < 0
+	if both do half = half_of(r.w)
 	gutter := gutter_width(max(len(d.side[0].lines), len(d.side[1].lines)))
 	first := clamp(int(d.scroll.y/lh), 0, max(len(d.rows) - 1, 0))
 	last := min(first + int(r.h/lh) + 1, len(d.rows) - 1)
@@ -1069,7 +1110,14 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 		s := side_line(&d.side[side], n)
 		longest = max(longest, len(s) < LEX_LIMIT ? col_of(s, len(s)) : len(s))
 	}
-	wide := r.w + max(f32(longest + 4)*gfx.cell - min(half, r.w - half) + gutter, 0)
+	wide := r.w + max(f32(longest + 4)*gfx.cell - (both ? min(half, r.w - half - 10) : r.w - 10) + gutter, 0)
+	if d.follow {
+		s := &d.side[d.picked]
+		line := line_index(s.lines[:], d.cursor)
+		x := f32(col_of(side_line(s, line), d.cursor - s.lines[line]))*gfx.cell
+		d.scroll.x = clamp(d.scroll.x, x + gfx.cell*4 - (d.picked == 0 ? half : r.w - half - 10) + gutter, max(x - gfx.cell*4, 0))
+		d.follow = false
+	}
 	scroll_in({r.x, r.y, r.w - 10, r.h}, &d.scroll.x, wide - 10, true)
 
 	depth: [2]int
@@ -1098,6 +1146,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 			n := side == 0 ? row.l : row.r
 			x := r.x + f32(side)*half
 			w := side == 0 ? half : r.w - half
+			code_w := side == 0 && both ? w : w - 10 // not below the scrollbar
 			if n < 0 {
 				fill({x, y, w, lh}, theme.line)
 				continue
@@ -1105,7 +1154,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 			if d.changed[i] do fill({x, y, w, lh}, theme.diff[side])
 			line_number(n + 1, x + gutter - 26, y, d.changed[i] ? theme.dim : theme.faint)
 			if d.changed[i] do code_text(side == 0 ? "−" : "+", x + gutter - 18, 0, y, side == 0 ? theme.deleted : theme.added)
-			saved := push_clip({x + gutter, r.y, w - gutter, r.h})
+			saved := push_clip({x + gutter, r.y, code_w - gutter, r.h})
 			tx := x + gutter - d.scroll.x
 			s := lines[side]
 			if paired && diff_hi[side] > diff_lo[side] {
@@ -1121,12 +1170,15 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 			}
 			code_line(d.lang, s, d.side[side].states[n], tx, y, depth[side])
 			depth[side] += int(d.side[side].nest[n])
+			if at := d.cursor - d.side[side].lines[n]; app.by_key && app.focus == .Editor && side == d.picked && at >= 0 && at <= len(s) {
+				fill({tx + f32(col_of(s, at))*gfx.cell - 1, y, 2, lh}, theme.caret)
+			}
 			gfx.clip = saved
 		}
 	}
 	if on_split do fill({r.x + half - 1, r.y, 3, r.h}, theme.accent)
-	else do fill({r.x + half, r.y, 1, r.h}, theme.border)
-	if d.scroll.y > 0 || f32(len(d.rows))*lh > r.h do scrollbar(r, &d.scroll.y, content)
+	else if both do fill({r.x + half, r.y, 1, r.h}, theme.border)
+	scrollbar(r, &d.scroll.y, content)
 	scrollbar({r.x, r.y, r.w - 10, r.h}, &d.scroll.x, wide - 10, true)
 	if open do open_file(strings.clone(d.path, context.temp_allocator))
 }
@@ -1214,17 +1266,13 @@ section :: proc(title: string, r: Rect) {
 
 tree_ui :: proc(r: Rect) {
 	if app.root == "" {
-		say(FONT_UI, "No folder is open.", r.x + 12, r.y + 8, 24, theme.dim, r.x + r.w - 10)
+		say(FONT_UI, "No folder is open", r.x + 12, r.y + 8, 24, theme.dim, r.x + r.w - 10)
 		return
 	}
 	section(base_name(app.root), {r.x, r.y, r.w - 86, 28})
 	if icon_button("doc.badge.plus", "New File", {r.x + r.w - 82, r.y + 2, 24, 24}, 12, keys = "⌘N") do open_palette(.New_File, base_dir())
 	if icon_button("folder.badge.plus", "New Folder", {r.x + r.w - 56, r.y + 2, 24, 24}, 12) do open_palette(.New_Folder, base_dir())
-	if icon_button("rectangle.compress.vertical", "Collapse All Folders", {r.x + r.w - 30, r.y + 2, 24, 24}, 11) {
-		for k in app.expanded do delete(k)
-		clear(&app.expanded)
-		tree_build()
-	}
+	if icon_button("rectangle.compress.vertical", "Collapse All Folders", {r.x + r.w - 30, r.y + 2, 24, 24}, 11) do command(.Collapse_All)
 	list := Rect{r.x, r.y + 28, r.w, r.h - 28}
 	old := push_clip(list); defer gfx.clip = old
 	open_path := ""
@@ -1243,7 +1291,7 @@ tree_ui :: proc(r: Rect) {
 		app.tree_reveal = ""
 	}
 	app.rows = len(app.tree)
-	if app.rows == 0 do say(FONT_UI, "This folder is empty.", list.x + 12, list.y, 24, theme.dim, list.x + list.w - 8)
+	if app.rows == 0 do say(FONT_UI, "This folder is empty", list.x + 12, list.y, 24, theme.dim, list.x + list.w - 8)
 	reveal_row(list, &app.tree_scroll, 0, app.rows)
 	content := f32(len(app.tree))*ROW_H + 40
 	scroll_in(list, &app.tree_scroll, content)
@@ -1334,6 +1382,7 @@ search_ui :: proc(r: Rect) {
 		all := Rect{r.x + r.w - 116, r.y + 2, 106, 22}
 		add_item(all, "All Repositories", .Toggle, tip = "Search in every repository of the folder", on = app.search_all)
 		if app.search_all || hot(all) do fill(all, app.search_all ? theme.button : theme.selected, 4)
+		if !app.search_all do outline(all, theme.border, 4, 1)
 		text(FONT_SMALL, "All Repositories", all.x + (all.w - text_width(FONT_SMALL, "All Repositories"))*0.5, all.y, all.h, app.search_all || hot(all) ? theme.bright : theme.dim)
 		if clicked(all) {
 			app.search_all = !app.search_all
@@ -1350,12 +1399,13 @@ search_ui :: proc(r: Rect) {
 	info := ""
 	if app.results != nil {
 		n, files := app.results.hit_count, len(app.results.hits)
-		info = n == 0 ? "No results" : fmt.tprintf("%d%s result%s in %d file%s", n, n >= MAX_HITS ? "+" : "", n == 1 ? "" : "s", files, files == 1 ? "" : "s")
+		info = n == 0 ? "No matches" : fmt.tprintf("%d%s match%s in %d file%s", n, n >= MAX_HITS ? "+" : "", n == 1 ? "" : "es", files, files == 1 ? "" : "s")
 		if app.multi do info = fmt.tprintf("%s in %s", info, len(app.results.names) > 0 ? "all repositories" : base_name(app.results.repo))
 	}
-	if text_width(FONT_SMALL, info) > r.w - 122 do info = info[:strings.index(info, " in ")] // in a narrow sidebar
+	if at := strings.index(info, " in "); at > 0 && text_width(FONT_SMALL, info) > r.w - 122 do info = info[:at] // in a narrow sidebar
 	if app.searching && app.results == nil do info = "Searching…"
-	say(FONT_SMALL, info, r.x + 12, r.y + 94, 24, theme.dim, r.x + r.w - 110)
+	if app.op_running == "Replace" do info = "Replacing…"
+	say(FONT_SMALL, info, r.x + 12, r.y + 94, 24, theme.dim, r.x + r.w - (app.results != nil && app.results.hit_count > 0 ? 110 : 10))
 	if app.results == nil do return
 	ready := can_replace()
 	if app.results.hit_count > 0 && button("Replace All", {r.x + r.w - 104, r.y + 94, 94, 24}, ready, "⌘↩", plain = true) do app.ask = .Replace_All
@@ -1378,7 +1428,9 @@ search_ui :: proc(r: Rect) {
 		if rr.y > list.y + list.h + margin do break
 		if rr.y + ROW_H > list.y - margin {
 			item_row = i
-			add_item(rr, fmt.tprintf("%s, %d result%s", f.path, len(f.hits), len(f.hits) == 1 ? "" : "s"), .Row).fold = f.closed ? .Closed : .Open
+			it := add_item(rr, fmt.tprintf("%s, %d match%s", f.path, len(f.hits), len(f.hits) == 1 ? "" : "es"), .Row)
+			it.fold = f.closed ? .Closed : .Open
+			row_menu(it, rr, .File, app.results.repo, f.path)
 			on := row_hot(rr)
 			if on do fill(rr, theme.hover)
 			icon(f.closed ? "chevron.right" : "chevron.down", {rr.x + 6, rr.y, 14, rr.h}, theme.dim, 9)
@@ -1405,7 +1457,9 @@ search_ui :: proc(r: Rect) {
 			if rr.y + ROW_H < list.y - margin do continue
 			if rr.y > list.y + list.h + margin do break
 			item_row = i
-			add_item(rr, fmt.tprintf("Line %d: %s", h.line + 1, h.text), .Row).level = 1
+			it := add_item(rr, fmt.tprintf("Line %d: %s", h.line + 1, h.text), .Row)
+			it.level = 1
+			row_menu(it, rr, .File, app.results.repo, f.path)
 			on := row_hot(rr)
 			if on do fill(rr, theme.hover)
 			x := rr.x + hit_x + 10
@@ -1435,16 +1489,14 @@ search_ui :: proc(r: Rect) {
 		}
 	}
 	scrollbar(list, &app.search_scroll, content)
-	all := app.search_all // opening a result may switch repositories, which is no reason to narrow the search
 	follow_tab()
-	app.search_all = all
 }
 
 // --- source control
 
 git_ui :: proc(r: Rect) {
 	if app.git.path == "" {
-		say(FONT_UI, app.root == "" ? "No folder is open." : "This folder is not a git repository.", r.x + 12, r.y + 8, 24, theme.dim, r.x + r.w - 10)
+		say(FONT_UI, app.root == "" ? "No folder is open" : "This folder is not a git repository", r.x + 12, r.y + 8, 24, theme.dim, r.x + r.w - 10)
 		return
 	}
 	if app.multi {
@@ -1457,14 +1509,11 @@ git_ui :: proc(r: Rect) {
 	} else do section("Source Control", {r.x, r.y, r.w - 34, 28})
 	st := app.git.status
 	remote := st != nil && st.upstream != ""
-	if icon_button("arrow.clockwise", remote ? "Fetch and Refresh" : "Refresh", {r.x + r.w - 30, r.y + 2, 24, 24}, 11) {
-		if remote do git_op(app.git, "Fetch", {"fetch"})
-		refresh_git(app.git)
-	}
+	if icon_button("arrow.clockwise", remote ? "Fetch and Refresh" : "Refresh", {r.x + r.w - 30, r.y + 2, 24, 24}, 11) do command(.Refresh)
 	@(static) loading: Job
 	if st == nil {
 		if app.git.failed {
-			say(FONT_UI, "Git could not read this repository.", r.x + 12, r.y + 32, 24, theme.deleted, r.x + r.w - 10)
+			say(FONT_UI, "Git could not read this repository", r.x + 12, r.y + 32, 24, theme.deleted, r.x + r.w - 10)
 			if button("Try Again", {r.x + 12, r.y + 62, 90, 26}) do refresh_git(app.git)
 		} else if !app.multi do say(FONT_UI, "Reading the repository…", r.x + 12, r.y + 32, 24, theme.dim, r.x + r.w - 10)
 		if !app.multi || app.git.failed do return
@@ -1495,7 +1544,7 @@ git_ui :: proc(r: Rect) {
 	case st.upstream == "" && st.branch != "" && app.git.log != nil && !strings.contains(st.branch, " "): if button("Publish Branch", br, idle, tip = "Push to origin and track it") do sync_now()
 	case st.ahead + st.behind > 0:
 		if button(fmt.tprintf("Sync Changes  %s%s", st.behind > 0 ? fmt.tprintf("↓%d ", st.behind) : "", st.ahead > 0 ? fmt.tprintf("↑%d", st.ahead) : ""), br, idle, tip = st.behind > 0 ? "Pull, then push" : "Push") do sync_now()
-	case: button("Nothing to Commit", br, false)
+	case: button(app.multi ? fmt.tprintf("No Changes in %s", app.git.name) : "Nothing to Commit", br, false)
 	}
 	y += 36
 
@@ -1564,7 +1613,7 @@ git_ui :: proc(r: Rect) {
 				hr := next_row(list)
 				title := group == 0 ? "Staged Changes" : "Changes"
 				it := add_item(hr, fmt.tprintf("%s, %d", title, count), .Row)
-				it.level = 1
+				it.level = app.multi ? 1 : 0
 				text(FONT_UI, title, hr.x + 12, hr.y, hr.h, theme.dim)
 				n := fmt.tprint(count)
 				nw := text_width(FONT_SMALL, n)
@@ -1586,10 +1635,11 @@ git_ui :: proc(r: Rect) {
 					}
 				}
 				row_clicked(hr)
-				for c in repo.status.changes {
+				for c, at in repo.status.changes {
 					in_index := c.x != ' ' && c.x != '?' && !is_conflict(c)
 					if group == 0 ? !in_index : c.y == ' ' && !is_conflict(c) do continue
 					rr := next_row(list)
+					if item_row == app.row[.Git] do app.picked = {repo, at, group == 0}
 					if rr.y + ROW_H < list.y - margin || rr.y > list.y + list.h + margin do continue
 					mark := group == 0 ? c.x : status_letter(c)
 					color := mark_color(mark, theme.text)
@@ -1597,7 +1647,9 @@ git_ui :: proc(r: Rect) {
 					name := base_name(path)
 					on := open != nil && open.repo == repo.path && open.label == (group == 0 ? "Index" : "Working Tree") && under(open.path, repo.path) && open.path[len(repo.path) + 1:] == path
 					line := add_item(rr, fmt.tprintf("%s, %s", path, mark_word(mark)), .Row, on = on)
-					line.level = 2
+					line.level = app.multi ? 2 : 1
+					row_menu(line, rr, .Change, repo.path, path)
+					if app.menu == .Change && item_row == app.row[.Git] do app.picked, app.focus = {repo, at, group == 0}, .List
 					h := row_hot(rr)
 					if on do fill(rr, theme.selected)
 					else if h do fill(rr, theme.hover)
@@ -1610,8 +1662,7 @@ git_ui :: proc(r: Rect) {
 						bx := rr.x + rr.w - 49
 						if group == 0 {
 							if icon_button("minus", fmt.tprintf("Unstage %s", name), {bx, rr.y, 24, 22}, 11) {
-								if c.old != "" do git_op(repo, "Unstage", {"reset", "-q", "--", c.path, c.old})
-								else do git_op(repo, "Unstage", {"reset", "-q", "--", c.path})
+								stage(repo, c, false)
 								input.pressed = false
 							}
 						} else {
@@ -1623,8 +1674,7 @@ git_ui :: proc(r: Rect) {
 								input.pressed = false
 							}
 							if icon_button("plus", fmt.tprintf("Stage %s", name), {bx, rr.y, 24, 22}, 11) {
-								save_all()
-								git_op(repo, "Stage", {"add", "-A", "--", c.path})
+								stage(repo, c, true)
 								input.pressed = false
 							}
 						}
@@ -1653,11 +1703,12 @@ git_ui :: proc(r: Rect) {
 
 graph_ui :: proc(r: Rect) {
 	if app.git.log == nil {
-		if app.git.log_failed do say(FONT_UI, app.git.status != nil && app.git.status.unborn ? "No commits yet" : "Git could not read the history.", r.x + 12, r.y, 24, theme.dim, r.x + r.w - 8)
+		if app.git.log_failed do say(FONT_UI, app.git.status != nil && app.git.status.unborn ? "No commits yet" : "Git could not read the history", r.x + 12, r.y, 24, theme.dim, r.x + r.w - 8)
 		return
 	}
 	old := push_clip(r); defer gfx.clip = old
 	above := app.rows // the changes are part of the same list for the keyboard
+	app.log_row = above
 	rows := 0
 	for c in app.git.log.commits do rows += 1 + (c.open && c.files != nil ? len(c.files.changes) : 0)
 	app.rows += rows
@@ -1681,7 +1732,9 @@ graph_ui :: proc(r: Rect) {
 		i += 1 + files
 		if y < r.y - margin do continue
 		if rr.y > r.y + r.h + margin do break
-		add_item(rr, c.subject, .Row, tip = fmt.tprintf("%s   %s, %s", short_hash(c.hash), c.author, c.when_)).fold = c.open ? .Open : .Closed
+		it := add_item(rr, c.subject, .Row, tip = fmt.tprintf("%s   %s, %s", short_hash(c.hash), c.author, c.when_))
+		it.fold = c.open ? .Open : .Closed
+		row_menu(it, rr, .Commit, "", c.hash)
 		if row_hot(rr) do fill(rr, theme.hover)
 		mid := rr.y + ROW_H*0.5
 		lane := int(c.lane)
@@ -1740,6 +1793,7 @@ graph_ui :: proc(r: Rect) {
 			item_row += 1
 			it := add_item(fr, fmt.tprintf("%s, %s", f.path, mark_word(f.x)), .Row)
 			it.level = 1
+			row_menu(it, fr, .File, app.git.path, f.path)
 			if row_hot(fr) do fill(fr, theme.hover)
 			for l in 0 ..< MAX_LANES do if c.down & (1 << uint(l)) != 0 do fill({lane_x(r, l) - 1, fr.y, 2, ROW_H}, theme.hue[Hue(l%6)])
 			m := mark_color(f.x == 'A' ? 'U' : f.x, theme.text)
@@ -1771,7 +1825,7 @@ palette_ui :: proc() {
 			b := active_buffer()
 			note = b == nil ? "No file is open" : len(typed) == 1 ? fmt.tprintf("Type a line from 1 to %d", len(b.lines)) : fmt.tprintf("Go to line %d", clamp(parse_uint(typed[1:]), 1, len(b.lines)))
 		} else if app.files == nil && app.root != "" do note = "Listing files…"
-		else do note = app.root == "" ? "No folder is open." : "No matching files"
+		else do note = app.root == "" ? "No folder is open" : "No matching files"
 	case .Repos: hint, note = "Switch to a repository", typed == "" ? "This is the only repository" : "No matching repositories"
 	case .Branches: hint, note = "Switch to a branch, or type a new name", app.branches == nil ? "Listing branches…" : "No other branches"
 	case .New_File: hint = fmt.tprintf("New file in %s", base_name(app.pal_path))
@@ -1796,18 +1850,16 @@ palette_ui :: proc() {
 			if rr.y + PAL_ROW < list.y - margin || rr.y > list.y + list.h + margin do continue
 			right := rr.x + rr.w - 10
 			on := i == app.pal_sel
-			if on do fill(rr, theme.button, 4)
-			else if hot(rr) do fill(rr, theme.selected, 4)
-			side := on ? theme.text : theme.dim
-			mark := on ? theme.bright : theme.accent // underlined too
+			if on || hot(rr) do fill(rr, on ? theme.selected : theme.hover, 4)
+			if on do fill({rr.x, rr.y + 4, 3, rr.h - 8}, theme.accent, 1)
 			label, more := item.label, ""
 			#partial switch app.pal_mode {
 			case .Files:
 				file_icon(base_name(label), {rr.x + 6, rr.y, 18, rr.h})
 				name := strings.last_index_byte(label, '/') + 1
 				at := marks_of(needle, label)
-				end := marked_text(FONT_UI, label[name:], at[name:], rr.x + 30, rr, theme.bright, mark, right)
-				if name > 0 do marked_text(FONT_SMALL, label[:name - 1], at[:], end + 10, rr, side, mark, right)
+				end := marked_text(FONT_UI, label[name:], at[name:], rr.x + 30, rr, theme.bright, theme.accent, right) // underlined too
+				if name > 0 do marked_text(FONT_SMALL, label[:name - 1], at[:], end + 10, rr, theme.dim, theme.accent, right)
 			case .Repos:
 				if s := item.repo.status; s != nil do more = len(s.changes) == 0 ? s.branch : fmt.tprintf("%s, %d changed", s.branch, len(s.changes))
 			case .Branches:
@@ -1816,8 +1868,8 @@ palette_ui :: proc() {
 			}
 			if app.pal_mode != .Files {
 				at := marks_of(item.create ? "" : needle, label)
-				end := marked_text(FONT_UI, label, at[:], rr.x + 12, rr, theme.bright, mark, right)
-				text(FONT_SMALL, more, end + 10, rr.y, rr.h, side, right)
+				end := marked_text(FONT_UI, label, at[:], rr.x + 12, rr, theme.bright, theme.accent, right)
+				text(FONT_SMALL, more, end + 10, rr.y, rr.h, theme.dim, right)
 			}
 			item_row = -2 - i
 			add_item(rr, more == "" ? label : fmt.tprintf("%s, %s", label, more), .Row, on = on)

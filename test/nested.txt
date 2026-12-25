@@ -32,7 +32,7 @@ expect-repo slab-fixture-nested
 confirm yes
 discard extra/
 wait
-expect-state changes=2 ahead=0 hits=0 notice=Nothing discarded, that is a repository of its own
+expect-state changes=2 ahead=0 hits=0 notice=Nothing was discarded. This is a repository of its own.
 discard
 wait
 sh test -f extra/x.txt; test ! -f outer.txt

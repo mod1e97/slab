@@ -158,7 +158,7 @@ gfx_set_fonts :: proc(scale: f32) {
 	make_font(CT.FontCreateUIFontForLanguage(.System, 13 * s, nil), 1)
 	make_font(CT.FontCreateUIFontForLanguage(.EmphasizedSystem, 13 * s, nil), 2)
 	make_font(CT.FontCreateUIFontForLanguage(.System, 11.5 * s, nil), 3)
-	make_font(code_font("JetBrainsMono-Bold", "Menlo-Bold", 10 * s), 4)
+	make_font(code_font("JetBrainsMono-Bold", "Menlo-Bold", 11 * s), 4)
 	make_font(code_font("JetBrainsMono-Regular", "Menlo-Regular", 12 * s), 5)
 	ui := gfx.base[1].ct
 	italic := CT.FontCreateCopyWithSymbolicTraits(ui, 0, nil, {.Italic}, {.Italic})

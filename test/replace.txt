@@ -71,7 +71,7 @@ key cmd+enter
 wait
 expect-file b.txt foo\n
 expect-file d/crlf.txt Foo bar\r\nx bar\r\n
-expect-state changes=14 ahead=1 hits=1 notice=Replaced 2 matches in 1 file. Could not change b.txt: permission denied
+expect-state changes=14 ahead=1 hits=1 notice=Replaced 2 matches in 1 file. Could not change b.txt: permission denied.
 
 # more matches than the list holds: all of them still change
 sh chmod 644 b.txt; i=0; while [ $i -lt 9 ]; do yes foo | head -n 1500 > many$i.txt; i=$((i+1)); done

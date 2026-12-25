@@ -15,7 +15,7 @@ expect-file i.ts two\n
 stage [id].ts
 discard
 wait
-expect-state changes=2 ahead=2 hits=0 notice=Stage is still running, try again
+expect-state changes=2 ahead=2 hits=0 notice=Stage is still running. Try again when it is done.
 expect-file fresh.ts new\n
 discard
 wait

@@ -12,9 +12,10 @@ import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
 
 SIDE_LIST :: 1 // ids of the objects that are not an item: the rows and the tabs are inside of them
-PAL_LIST :: 2
-FILE_TABS :: 3
-VIEW_TABS :: 4
+COMMITS :: 2
+PAL_LIST :: 3
+FILE_TABS :: 4
+VIEW_TABS :: 5
 
 access: struct {
 	on:      bool,
@@ -58,10 +59,16 @@ access_array :: proc(list: []id) -> ^NS.Array {
 // What an item is inside of: 0 is the window, else one of the above or a row.
 access_up :: proc(it: Item) -> u64 {
 	#partial switch it.role {
-	case .Row: return it.row >= 0 ? SIDE_LIST : PAL_LIST
+	case .Row: return it.row < 0 ? PAL_LIST : app.view == .Git && it.row >= app.log_row ? COMMITS : SIDE_LIST
 	case .Tab: return it.menu ? FILE_TABS : VIEW_TABS
 	}
 	if it.row >= 0 do for other in items do if other.role == .Row && other.row == it.row do return other.id
+	if it.role == .Button do for other in items do if other.role == .Tab && other.menu && inside(other.r, {it.r.x, it.r.y}) do return other.id // its close button
+	return 0
+}
+
+access_list :: proc(self: id) -> u64 { // which of the lists an object is
+	for o in access.objects do if o.obj == self do return o.item
 	return 0
 }
 
@@ -250,12 +257,12 @@ access_classes :: proc() {
 		add(cls, "accessibilityIndex", rawptr(proc "c" (self: id, cmd: SEL) -> int {
 			context = win.ctx
 			it := access_item(self)
-			return it == nil ? 0 : it.row < 0 ? -2 - it.row : it.row
+			return it == nil ? 0 : it.row < 0 ? -2 - it.row : access_up(it^) == COMMITS ? it.row - app.log_row : it.row
 		}), "q@:")
 		add(cls, "accessibilityChildren", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.Array {
 			context = win.ctx
 			it := access_item(self)
-			return it == nil || it.role != .Row ? nil : access_children(it.id)
+			return it == nil || it.role != .Row && it.role != .Tab ? nil : access_children(it.id)
 		}), "@@:")
 		// The loop does it, because a menu or a question would keep VoiceOver waiting.
 		add(cls, "accessibilityPerformPress", rawptr(proc "c" (self: id, cmd: SEL) -> bool {
@@ -315,11 +322,14 @@ access_classes :: proc() {
 		add(cls, "accessibilityRole", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.String {return NS.AT("AXOutline")}), "@@:")
 		add(cls, "accessibilityLabel", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.String {
 			context = win.ctx
-			if app.pal_mode != .None do return NS.AT("Results")
+			switch access_list(self) {
+			case PAL_LIST: return NS.AT("Results")
+			case COMMITS: return NS.AT("Commits")
+			}
 			switch app.view {
 			case .Files: return NS.AT("Files")
 			case .Search: return NS.AT("Search Results")
-			case .Git: return NS.AT("Changes and Commits")
+			case .Git: return NS.AT("Changes")
 			}
 			return nil
 		}), "@@:")
@@ -328,19 +338,23 @@ access_classes :: proc() {
 			context = win.ctx
 			access_item(self)
 			list := make([dynamic]id, context.temp_allocator)
-			for it in items do if it.role == .Row && !it.away && (it.row < 0) == (app.pal_mode != .None) do append(&list, access_object(it.id, .Row))
+			for it in items do if it.role == .Row && !it.away && access_up(it) == access_list(self) do append(&list, access_object(it.id, .Row))
 			return access_array(list[:])
 		}), "@@:")
 		add(cls, "accessibilityRowCount", rawptr(proc "c" (self: id, cmd: SEL) -> int { // the rows far away are not in the array
 			context = win.ctx
 			access_item(self)
-			return app.pal_mode != .None ? len(app.pal_items) : app.rows
+			switch access_list(self) {
+			case PAL_LIST: return len(app.pal_items)
+			case COMMITS: return app.rows - app.log_row
+			}
+			return app.view == .Git ? app.log_row : app.rows
 		}), "q@:")
 		add(cls, "accessibilitySelectedRows", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.Array {
 			context = win.ctx
 			access_item(self)
 			list := make([dynamic]id, context.temp_allocator)
-			for it in items do if it.role == .Row && (it.row < 0 ? it.on : it.row == app.row[app.view]) do append(&list, access_object(it.id, .Row))
+			for it in items do if it.role == .Row && access_up(it) == access_list(self) && (it.row < 0 ? it.on : it.row == app.row[app.view]) do append(&list, access_object(it.id, .Row))
 			return access_array(list[:])
 		}), "@@:")
 		add(cls, "accessibilityFrame", rawptr(around), "{CGRect={CGPoint=dd}{CGSize=dd}}@:")
@@ -547,5 +561,5 @@ access_say :: proc(s: string) {
 	keys := [2]id{id(NS.AccessibilityAnnouncementKey), id(NS.AccessibilityPriorityKey)}
 	values := [2]id{id(access_string(s)), id(NS.Number.numberWithInt(50))}
 	info := NS.Dictionary.dictionaryWithObjects_forKeys(access_array(values[:]), access_array(keys[:]))
-	NS.AccessibilityPostNotificationWithUserInfo(id(win.window), NS.AccessibilityNotificationName(NS.AccessibilityAnnouncementRequestedNotification), info)
+	NS.AccessibilityPostNotificationWithUserInfo(id(NS.Application.sharedApplication()), NS.AccessibilityNotificationName(NS.AccessibilityAnnouncementRequestedNotification), info)
 }

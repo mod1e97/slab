@@ -191,6 +191,7 @@ handle_event :: proc(ev: ^NS.Event) {
 popup_menu :: proc(items: []string) -> int { // index or -1
 	if win.headless {
 		append(&test_access, strings.concatenate({"menu ", strings.join(items, ", ", context.temp_allocator)}))
+		for s, i in items do if s != "" && s == test_pick do return i
 		return -1
 	}
 	menu := NS.Menu.alloc()->init()
@@ -214,13 +215,18 @@ popup_menu :: proc(items: []string) -> int { // index or -1
 	return win.menu_pick
 }
 
-confirm :: proc(title, detail, action: string) -> bool {
+// lost: there is no way back, so ↩ alone does not do it
+confirm :: proc(title, detail, action: string, lost := false) -> bool {
 	if win.headless do return test_confirm
 	a := NS.Alert.alloc()->init()
 	defer a->release()
 	a->setMessageText(nsstr(title))
 	a->setInformativeText(nsstr(detail))
-	a->addButtonWithTitle(nsstr(action))
+	yes := a->addButtonWithTitle(nsstr(lost ? fmt.tprintf("%s  ⌘⌫", action) : action))
+	if lost {
+		yes->setKeyEquivalent(NS.AT("\x08"))
+		yes->setKeyEquivalentModifierMask({.Command})
+	}
 	a->addButtonWithTitle(NS.AT("Cancel"))
 	input.down = false
 	return a->runModal() == 1000
@@ -332,6 +338,12 @@ make_view_class :: proc() -> ObjC.Class {
 			return command(c, run = false)
 		}
 		k := menu_keys[item->tag()]
+		if k.r == 'g' && .Ctrl not_in k.mods {
+			diff := app.active < len(app.tabs) && app.tabs[app.active].diff != nil
+			if .Shift in k.mods do item->setTitle(diff ? NS.AT("Previous Change") : NS.AT("Find Previous"))
+			else do item->setTitle(diff ? NS.AT("Next Change") : NS.AT("Find Next"))
+		}
+		if k.r == 'w' do item->setTitle(len(app.tabs) > 0 ? NS.AT("Close Tab") : NS.AT("Close Window"))
 		if k.r == 'b' do item->setTitle(app.side_hidden ? NS.AT("Show Sidebar") : NS.AT("Hide Sidebar"))
 		return key_applies(k)
 	}), "c@:@")
@@ -481,6 +493,8 @@ make_menu :: proc() {
 	line(m)
 	press(m, "Save", "s")
 	press(m, "Close Tab", "w")
+	run(m, "Close Other Tabs", .Close_Others)
+	run(m, "Close All Tabs", .Close_All)
 	press(m, "Reopen Closed Tab", "t", {.Cmd, .Shift})
 	line(m)
 	run(m, "Rename…", .Rename)
@@ -512,6 +526,7 @@ make_menu :: proc() {
 	press(m, "Files", "e", {.Cmd, .Shift})
 	press(m, "Source Control", "g", {.Ctrl, .Shift})
 	press(m, "Hide Sidebar", "b")
+	run(m, "Collapse All Folders", .Collapse_All)
 	line(m)
 	press(m, "Zoom In", "+")
 	press(m, "Zoom Out", "-")
@@ -530,9 +545,15 @@ make_menu :: proc() {
 	run(m, "Pull and Push", .Sync)
 	run(m, "Switch Branch…", .Branches)
 	line(m)
+	run(m, "Stage File", .Stage)
+	run(m, "Unstage File", .Unstage)
+	run(m, "Discard Changes in File…", .Discard)
+	line(m)
 	run(m, "Stage All", .Stage_All)
 	run(m, "Unstage All", .Unstage_All)
 	run(m, "Discard All Changes…", .Discard_All)
+	line(m)
+	run(m, "Fetch and Refresh", .Refresh)
 	m = sub(bar, "Window")
 	item(m, "Minimize", "performMiniaturize:", "m")
 	item(m, "Zoom", "performZoom:", "")

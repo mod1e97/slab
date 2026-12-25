@@ -40,12 +40,13 @@ Needs macOS 14 or later (only tried on Apple silicon), [Odin](https://odin-lang.
 | ⌘B, ⌘+, ⌘−, ⌘0 | sidebar, zoom in, out, actual size (the whole window) |
 | ⌘↩ | commit (in the message box; commits everything if nothing is staged) |
 | ⇥, ⇧⇥, esc | from a list, a field or a button to the next one; back to the text (there, esc and then ⇥ leaves it) |
-| ⌃↩ | the menu of a row or a tab |
+| ⌃↩ | the menu of a row or a tab, as with the right button |
 | ↑ ↓ ← →, space, ↩ | in the lists of the sidebar: move, fold, look at a file, open it |
 
-Every command is also in the menu bar.
+Every command but ⌘1–9 is also in the menu bar.
 
-The text of either side of a diff can be selected and copied; ↩ opens the file.
+In a diff the arrows scroll. The text of either side can be selected and copied, with the mouse or with ⇧ and the arrows;
+⌘← and ⌘→ go to a side. ↩ opens the file.
 
 ### Several repositories
 
@@ -60,8 +61,8 @@ but not in `vendor` or `node_modules`.
 
 ## Good to know
 
-Colors follow the system: light or dark, and stronger with Increase Contrast. Everything works with the keyboard alone and
-is described to VoiceOver.
+Colors follow the system: light or dark, and stronger with Increase Contrast. Everything but moving the dividers works with
+the keyboard alone, and it is described to VoiceOver.
 
 The branch in the status bar switches branches. Type a name that does not exist to create it.
 

@@ -1,5 +1,6 @@
 package slab
 
+import "base:runtime"
 import "core:strings"
 import "core:time"
 
@@ -28,6 +29,9 @@ Diff :: struct {
 	loaded:  bool,
 	jumped:  bool, // scrolled to the first change
 	jump:    int, // to the next or the previous one
+	at:      int, // the row of the last one
+	follow:  bool, // scroll to the cursor
+	heard:   [2][dynamic]int, // where the lines of each side are in spoken
 	shown:   time.Tick, // since when it is waited for
 	spoken:  Buffer, // both sides in one text, for VoiceOver
 }
@@ -37,6 +41,7 @@ diff_free :: proc(d: ^Diff) {
 	delete(d.rows)
 	delete(d.changed)
 	delete(d.spoken.text)
+	for h in d.heard do delete(h)
 	delete(d.spoken.lines)
 	delete(d.spoken.states)
 	delete(d.spoken.nest)
@@ -62,6 +67,68 @@ diff_clear :: proc(d: ^Diff) {
 	clear(&d.rows)
 	clear(&d.changed)
 	clear(&d.spoken.text)
+}
+
+// The row of a line of one side, and the line of the other side there. Fillers belong to the line above.
+diff_row :: proc(d: ^Diff, side, line: int) -> (row, other: int) {
+	for r, i in d.rows {
+		here, there := r.l, r.r
+		if side == 1 do here, there = r.r, r.l
+		if there >= 0 do other = there
+		if here == line do return i, other
+	}
+	return
+}
+
+// Shift and the keys that move the cursor select text, ⌘← and ⌘→ go to a side.
+diff_key :: proc(d: ^Diff, k: Key, page: int) -> bool {
+	switch k.code {
+	case KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END:
+	case: return false
+	}
+	if .Ctrl in k.mods do return false
+	if len(d.side[d.picked].text) == 0 do d.picked = 1 - d.picked
+	s := &d.side[d.picked]
+	if top := int(d.scroll.y/gfx.line_h); d.anchor == d.cursor { // from what is in view
+		if row, _ := diff_row(d, d.picked, line_index(s.lines[:], d.cursor)); row < top || row > top + page {
+			for r in d.rows[min(top + 1, len(d.rows) - 1):] do if n := d.picked == 0 ? r.l : r.r; n >= 0 {
+				d.anchor, d.cursor = s.lines[n], s.lines[n]
+				break
+			}
+		}
+	}
+	if .Shift not_in k.mods {
+		to := k.code == KEY_LEFT ? 0 : 1
+		if len(d.side[to].text) == 0 do return true
+		if to != d.picked {
+			_, line := diff_row(d, d.picked, line_index(s.lines[:], d.cursor))
+			d.picked = to
+			d.cursor = d.side[to].lines[line]
+		}
+		d.anchor = d.cursor
+	} else {
+		k := k
+		if k.code == KEY_UP || k.code == KEY_DOWN do k.mods -= {.Alt} // which moves lines
+		b := Buffer{lines = s.lines, cursor = d.cursor, anchor = d.anchor, goal = -1} // only borrows the text
+		b.text = transmute([dynamic]u8)runtime.Raw_Dynamic_Array{raw_data(s.text), len(s.text), len(s.text), runtime.nil_allocator()}
+		buffer_key(&b, k, page)
+		d.anchor, d.cursor = b.anchor, b.cursor
+	}
+	d.follow = true
+	diff_tell(d)
+	return true
+}
+
+// Moves the cursor of what VoiceOver reads to the one in the diff.
+diff_tell :: proc(d: ^Diff) {
+	if len(d.spoken.text) == 0 do return
+	s := &d.side[d.picked]
+	for p, i in ([2]int{d.anchor, d.cursor}) {
+		line := line_index(s.lines[:], p)
+		at := min(d.heard[d.picked][line] + p - s.lines[line], len(d.spoken.text))
+		if i == 0 do d.spoken.anchor = at
+		else do d.spoken.cursor = at
+	}
 }
 
 side_line :: proc(s: ^Diff_Side, i: int) -> string {
@@ -116,6 +183,7 @@ diff_spoken :: proc(d: ^Diff) -> ^Buffer {
 	b := &d.spoken
 	if len(b.text) > 0 || len(d.rows) == 0 do return b
 	if len(b.lines) == 0 do buffer_init(b)
+	for &h, side in d.heard do resize(&h, len(d.side[side].lines))
 	for i := 0; i < len(d.rows); {
 		end := i + 1
 		if d.changed[i] do for end < len(d.rows) && d.changed[end] do end += 1
@@ -123,13 +191,15 @@ diff_spoken :: proc(d: ^Diff) -> ^Buffer {
 			n := side == 0 ? row.l : row.r
 			if n < 0 do continue
 			if d.changed[i] do append(&b.text, side == 0 ? "Removed: " : "Added: ")
+			else do d.heard[1][row.r] = len(b.text)
+			d.heard[side][n] = len(b.text)
 			append(&b.text, side_line(&d.side[side], n))
 			append(&b.text, '\n')
 		}
 		i = end
 	}
-	b.anchor, b.cursor = 0, 0
 	index_lines(b.text[:], &b.lines)
+	diff_tell(d)
 	return b
 }
 

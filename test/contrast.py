@@ -25,21 +25,22 @@ for name, strong in (("DARK", 0), ("LIGHT", 0), ("DARK", 1), ("LIGHT", 1)):
         one["bright"] = (255,)*3 if name == "DARK" else (0,)*3
         mix = lambda c, much=more_hue: tuple(int(v + (b - v)*much) for v, b in zip(c, one["bright"]))
         for k in ("text", "dim", "faint", "outline", "accent", "added", "modified", "deleted"): one[k] = mix(one[k], more)
-        hues, many["brackets"], tokens = [mix(c) for c in hues], [mix(c) for c in many["brackets"]], [mix(c, 0.5) for c in tokens]
+        hues, many["brackets"], tokens = [mix(c) for c in hues], [mix(c, 0.5) for c in many["brackets"]], [mix(c, 0.5) for c in tokens]
     rows = [one[k] for k in ("panel", "hover", "selected")]
-    code = [one[k] for k in ("editor", "line", "selection", "match", "selected")] + many["diff"] + many["diff_strong"]
+    code = [one[k] for k in ("editor", "line", "selection", "match")] + many["diff"] + many["diff_strong"]
     checks = [(k, [one[k]], rows + [one["editor"], one["line"]], 4.5) for k in ("text", "dim", "added", "modified", "deleted")]
-    checks += [(k, [one[k]], [one["raised"]], 4.5) for k in ("text", "dim", "faint", "accent", "deleted")]
+    checks += [(k, [one[k]], [one["raised"]], 4.5) for k in ("text", "dim", "faint", "accent", "deleted", "added", "modified")]
     checks += [
         ("bright", [one["bright"]], rows + [one[k] for k in ("editor", "field", "selection", "match", "button", "button_hot", "button_down", "raised")], 4.5),
+        ("deleted in a field", [one["deleted"]], [one["field"]], 4.5),
         ("faint", [one["faint"]], rows + [one["editor"], one["field"], one["line"]], 4.5),
         ("outline", [one["outline"]], [one["panel"], one["field"]], 3),
         ("accent", [one["accent"]], rows + [one["editor"]], 4.5),
-        ("hue", hues, rows + [one["editor"]], 4.5),
+        ("hue", hues, rows + [one["editor"], one["raised"]], 4.5),
         ("text", [one["text"]], [one["match"]], 4.5),
         ("token", tokens, [one["editor"], one["line"]], 4.5),
         ("token on mark", tokens, code, 4.5),
-        ("bracket", many["brackets"], [one["editor"], one["line"]], 4.5),
+        ("bracket", many["brackets"], code, 4.5),
     ]
     for what, fg, bg, least in checks:
         if strong: least = {4.5: 7, 3: 4.5}[least]

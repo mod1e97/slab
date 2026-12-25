@@ -69,10 +69,9 @@ buffer_free :: proc(b: ^Buffer) {
 }
 
 // Reads a file, turning CRLF into LF when every line uses it. Mixed files keep their \r bytes.
-read_text :: proc(path: string, allocator := context.allocator) -> (data: []u8, crlf, ok: bool) {
-	raw, err := os.read_entire_file(path, allocator)
-	if err != nil do return
-	return normalize_text(raw), has_crlf(raw), true
+read_text :: proc(path: string, allocator := context.allocator) -> (data: []u8, crlf: bool, err: os.Error) {
+	raw := os.read_entire_file(path, allocator) or_return
+	return normalize_text(raw), has_crlf(raw), nil
 }
 
 has_crlf :: proc(raw: []u8) -> bool {
@@ -97,10 +96,9 @@ is_binary :: proc(data: []u8) -> bool {
 	return bytes.index_byte(data[:min(len(data), 8192)], 0) >= 0
 }
 
-buffer_open :: proc(path: string) -> ^Buffer {
-	data, crlf, ok := read_text(path)
-	if !ok do return nil
-	b := new(Buffer)
+buffer_open :: proc(path: string) -> (b: ^Buffer, err: os.Error) {
+	data, crlf := read_text(path) or_return
+	b = new(Buffer)
 	buffer_init(b)
 	b.path = strings.clone(path)
 	b.crlf = crlf
@@ -114,7 +112,7 @@ buffer_open :: proc(path: string) -> ^Buffer {
 		detect_indent(b)
 	}
 	delete(data)
-	return b
+	return
 }
 
 index_lines :: proc(text: []u8, lines: ^[dynamic]int) {
@@ -182,8 +180,8 @@ buffer_reload :: proc(b: ^Buffer, force := false) {
 		b.conflict = true
 		return
 	}
-	data, crlf, ok := read_text(b.path, context.temp_allocator)
-	if !ok || is_binary(data) do return
+	data, crlf, bad := read_text(b.path, context.temp_allocator)
+	if bad != nil || is_binary(data) do return
 	b.disk_time = on_disk
 	b.crlf = crlf
 	lo := 0

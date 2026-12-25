@@ -244,6 +244,9 @@ test_run :: proc(script: string) {
 			if b := active_buffer(); b != nil {
 				lo, hi := selection(b)
 				got = string(b.text[lo:hi])
+			} else if d := active_diff(); d != nil {
+				lo, hi := diff_selection(d)
+				got = string(d.side[d.picked].text[lo:hi])
 			}
 			check(n, "selection", got, unescape(rest), &failed)
 		case "expect-file":

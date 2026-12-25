@@ -162,7 +162,7 @@ ui :: proc() {
 	on_edge := false
 	if !app.side_hidden {
 		by: f32
-		if by, on_edge = divider(edge, "Sidebar Edge", w - side_w, w); by != 0 do app.side_w = clamp(side_w - by, 170, max(w - 420, 170))
+		if by, on_edge = divider(edge, "Sidebar Edge", w - side_w, w, min(420, w - 170), w - 170); by != 0 do app.side_w = clamp(side_w - by, 170, max(w - 420, 170))
 		side_w = min(app.side_w, max(w - 420, 170))
 		if clicked(edge) {
 			if input.clicks == 2 do app.side_w = SIDE_W
@@ -240,20 +240,21 @@ scroll_in :: proc(r: Rect, value: ^f32, content: f32, across := false) {
 // The line at pos (from the top or left of r) can be dragged; a double click goes back to the default.
 // Returns whether to highlight it.
 // Tab gets to it, then the arrow keys move it. Returns by how much, and whether it has the focus.
-divider :: proc(edge: Rect, label: string, pos, size: f32, loc := #caller_location) -> (by: f32, on: bool) {
+divider :: proc(edge: Rect, label: string, pos, size, lo, hi: f32, loc := #caller_location) -> (by: f32, on: bool) {
 	it := add_item(edge, label, .Splitter, loc = loc)
 	on = app.focus == .Control && app.control == it.id && it.id != 0
-	if on do by = app.nudge
+	if on && app.nudge != 0 do by = clamp(pos + app.nudge, lo, hi) - pos
 	if by != 0 do win.redraw = true // the item is still where it was
 	if on && app.by_key do it.tip = "Arrow keys move it, ↩ puts it back"
-	it.level = int(clamp((pos + by)/size, 0, 1)*100 + 0.5)
+	percent :: proc(at, size: f32) -> int {return int(clamp(at/size, 0, 1)*100 + 0.5)}
+	it.level, it.least, it.most = percent(pos + by, size), percent(min(lo, pos), size), percent(max(hi, pos), size)
 	return by, on && app.by_key
 }
 
-drag_split :: proc(r: Rect, pos: f32, split: ^f32, down: bool, label: string) -> bool {
+drag_split :: proc(r: Rect, pos, lo, hi: f32, split: ^f32, down: bool, label: string) -> bool {
 	edge := down ? Rect{r.x, r.y + pos - 4, r.w, 8} : Rect{r.x + pos - 4, r.y, 8, r.h}
 	mouse := down ? input.mouse.y - r.y : input.mouse.x - r.x
-	by, on := divider(edge, label, pos, down ? r.h : r.w)
+	by, on := divider(edge, label, pos, down ? r.h : r.w, lo, hi)
 	if by != 0 do split^ = clamp((pos + by)/(down ? r.h : r.w), 0.01, 0.99)
 	if clicked(edge) {
 		input.pressed = false
@@ -482,7 +483,7 @@ tabs_ui :: proc(r: Rect) {
 		cross := on || hot(tr) || access.on
 		if dot && !cross do icon("circle.fill", cr, theme.dim, 8)
 		else if cross {
-			if icon_button(dot ? "circle.fill" : "xmark", fmt.tprintf("Close %s", base_name(path)), cr, dot ? 8 : 9, keys = on ? "⌘W" : "") {
+			if icon_button(dot ? "circle.fill" : "xmark", fmt.tprintf("Close %s", title(t)), cr, dot ? 8 : 9, keys = on ? "⌘W" : "") {
 				close = i
 				continue
 			}
@@ -890,7 +891,7 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 			if app.blame != nil && app.blame.ok && app.blame.message != "" && app.blame.n == l + 1 && !b.dirty {
 				end := x0 + f32(col_of(s, len(s)) + 4)*cell
 				right := r.x + r.w - 16
-				if right - end >= min(text_width(FONT_SMALL, app.blame.message), 120) do text(FONT_SMALL, app.blame.message, end, y, lh, theme.faint, right)
+				if right - end >= min(text_width(FONT_SMALL, app.blame.message), 120) do text(FONT_SMALL, app.blame.message, end, y, lh, marker ? theme.dim : theme.faint, right)
 			}
 		}
 		gfx.clip = saved
@@ -1037,7 +1038,7 @@ row_menu :: proc(it: ^Item, r: Rect, menu: Menu, dir, name: string) {
 
 find_ui :: proc(r: Rect, draw := false) -> f32 { // the height it covers
 	d := active_diff() // which can't be changed, so there is nothing to replace, and has the panel above it
-	w := min(f32(480), r.w - (d != nil ? 12 : 32))
+	w := min(f32(480), r.w - (d != nil ? 8 : 32))
 	narrow := w < 380 // the buttons go below the fields
 	p := Rect{r.x + r.w - w - (d != nil ? 4 : 16), d != nil ? r.y : r.y + 6, w, narrow ? d != nil ? 70 : 132 : d != nil ? 40 : 70}
 	if d != nil && app.focus == .Replace do app.focus = .Find
@@ -1191,7 +1192,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 	half_of :: proc(w: f32) -> f32 {
 		return math.floor(clamp(w*(app.diff_split > 0 ? app.diff_split : 0.5), min(150, w*0.5), max(w - 150, w*0.5)))
 	}
-	on_split := !stacked && drag_split(r, half_of(r.w), &app.diff_split, false, "Old and New Side")
+	on_split := !stacked && drag_split(r, half_of(r.w), min(150, r.w*0.5), max(r.w - 150, r.w*0.5), &app.diff_split, false, "Old and New Side")
 	half := stacked ? 0 : half_of(r.w)
 	room := [2]f32{(stacked ? r.w - bar : half - 8) - gutter, r.w - half - bar - gutter} // of the text
 	first := clamp(int(d.scroll.y/lh), 0, max(len(d.rows) - 1, 0))
@@ -1663,7 +1664,7 @@ git_ui :: proc(r: Rect) {
 	case slice.any_of_proc(st.changes[:], is_conflict):
 		n := 0
 		for c in st.changes do if is_conflict(c) do n += 1
-		if button(n == 1 ? "Resolve Conflict" : fmt.tprintf("Resolve %d Conflicts", n), br, tip = "Edit the file, then stage it") do commit_now()
+		if button(n == 1 ? "Resolve Conflict" : fmt.tprintf("Resolve %d Conflicts", n), br, tip = n == 1 ? "Edit the file, then stage it" : "Edit the files, then stage them") do commit_now()
 	case st.joining != .No:
 		if button(st.joining == .Merge ? "Finish Merge" : "Continue Rebase", br, idle, "⌘↩") do commit_now()
 	case len(st.changes) > 0:
@@ -1705,7 +1706,7 @@ git_ui :: proc(r: Rect) {
 		if content == 0 do return 0
 		return app.git_split > 0 ? clamp(app.git_split*left - 6, ROW_H*2, max(left - 33 - ROW_H*3, ROW_H*2)) : min(content, left*0.5)
 	}
-	on_split := rows > 0 && drag_split({r.x, y, r.w, left}, list_h(left, content) + 6, &app.git_split, true, "Changes and Graph")
+	on_split := rows > 0 && drag_split({r.x, y, r.w, left}, list_h(left, content) + 6, ROW_H*2 + 6, max(left - 33 - ROW_H*3, ROW_H*2) + 6, &app.git_split, true, "Changes and Graph")
 	list := Rect{r.x, y, r.w, list_h(left, content)}
 	app.git_list_h = list.h
 	if rows > 0 {

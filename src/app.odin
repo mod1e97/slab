@@ -880,6 +880,7 @@ commit_now :: proc() {
 	if msg == "" do set_field(&app.commit, "") // so that the field can say what is missing
 	if app.git.status == nil || len(app.git.status.changes) == 0 && app.git.status.joining == .No do return
 	join := app.git.status.joining
+	next := join == .Merge ? "finish the merge" : join == .Rebase ? "continue the rebase" : "commit"
 	names := make([dynamic]string, context.temp_allocator)
 	for c in app.git.status.changes do if is_conflict(c) do append(&names, strings.clone(c.path, context.temp_allocator))
 	if len(names) > 0 {
@@ -890,7 +891,6 @@ commit_now :: proc() {
 				break
 			}
 		}
-		next := join == .Merge ? "finish the merge" : join == .Rebase ? "continue the rebase" : "commit"
 		if len(names) == 1 do notify(fmt.tprintf("%s is in conflict. Edit it to what it should be, then stage it and %s.", names[0], next), stay = true)
 		else do notify(fmt.tprintf("%d files are in conflict: %s. Edit them to what they should be, then stage them and %s.", len(names), strings.join(names[:], ", ", context.temp_allocator), next), stay = true)
 		return
@@ -902,7 +902,7 @@ commit_now :: proc() {
 	}
 	for t in app.tabs do if t.buf != nil && t.buf.conflict && repo_of(t.buf.path) == app.git {
 		open_file(strings.clone(t.buf.path, context.temp_allocator))
-		notify(fmt.tprintf("%s changed on disk. Choose which version to keep, then commit.", base_name(t.buf.path)), bad = true)
+		notify(fmt.tprintf("%s changed on disk. Choose which version to keep, then %s.", base_name(t.buf.path), next), bad = true)
 		return
 	}
 	save_all()
@@ -985,7 +985,7 @@ command :: proc(c: Command, run := true) -> (ok: bool) {
 	case .Replace_In_Files:
 		if ok = app.view == .Search && can_replace(); ok && run do ask_replace_all()
 	case .Match_Case:
-		if ok = app.find_open || app.view == .Search; ok && run {
+		if ok = app.find_open || app.view == .Search && !app.side_hidden; ok && run {
 			app.match_case = !app.match_case
 			if app.find_open do find_live()
 			if app.results != nil do start_search()

@@ -23,6 +23,7 @@ access: struct {
 	classes: struct {item, text, list, tabs: ObjC.Class},
 	press:   u64, // asked for, done by the loop
 	menu:    bool,
+	toggled: u64, // a toggle that was pressed without having the focus
 	// what was told last
 	focus:         u64,
 	layout:        u64,
@@ -237,8 +238,16 @@ access_classes :: proc() {
 			}
 			return nil
 		}), "@@:")
-		add(cls, "accessibilityMinValue", rawptr(proc "c" (self: id, cmd: SEL) -> id {return id(NS.Number.numberWithInt(0))}), "@@:")
-		add(cls, "accessibilityMaxValue", rawptr(proc "c" (self: id, cmd: SEL) -> id {return id(NS.Number.numberWithInt(100))}), "@@:")
+		add(cls, "accessibilityMinValue", rawptr(proc "c" (self: id, cmd: SEL) -> id {
+			context = win.ctx
+			it := access_item(self)
+			return id(NS.Number.numberWithInt(it == nil ? 0 : i32(it.least)))
+		}), "@@:")
+		add(cls, "accessibilityMaxValue", rawptr(proc "c" (self: id, cmd: SEL) -> id {
+			context = win.ctx
+			it := access_item(self)
+			return id(NS.Number.numberWithInt(it == nil ? 100 : i32(it.most)))
+		}), "@@:")
 		add(cls, "accessibilityOrientation", rawptr(proc "c" (self: id, cmd: SEL) -> int {
 			context = win.ctx
 			it := access_item(self)
@@ -531,6 +540,7 @@ access_tick :: proc() {
 		for it in items do if it.id == id {
 			if it.fold != .None && !access.menu do press({it.r.x + 12, it.r.y + it.r.h*0.5})
 			else do press_item(it, right = access.menu)
+			if it.role == .Toggle && !access.menu do access.toggled = id
 			break
 		}
 		win.redraw = true
@@ -549,6 +559,8 @@ access_tick :: proc() {
 		access.layout = layout
 		access_post(id(win.view), NS.AccessibilityLayoutChangedNotification)
 	}
+	for it in items do if it.id == access.toggled && it.id != access.focus do access_post(access_object(it.id, it.role), NS.AccessibilityValueChangedNotification)
+	access.toggled = 0
 	if it := focused_item(); it != nil {
 		obj := access_object(it.id, it.role)
 		cursor: [2]int

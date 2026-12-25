@@ -430,6 +430,7 @@ make_view_class :: proc() -> ObjC.Class {
 	}), "v@:@{_NSRange=QQ}{_NSRange=QQ}")
 	add(cls, "unmarkText", rawptr(proc "c" (self: id, cmd: SEL) {
 		context = win.ctx
+		if win.marked != "" do redraw()
 		set_marked("")
 	}), "v@:")
 	add(cls, "hasMarkedText", rawptr(proc "c" (self: id, cmd: SEL) -> bool {return win.marked != ""}), "c@:")

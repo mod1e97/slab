@@ -20,6 +20,7 @@ Item :: struct {
 	menu:       bool,    // has one on the right button
 	fold:       Fold,
 	level:      int,     // of a row in its tree, or where a divider is, in percent
+	least, most: int,    // where a divider can be
 	away:       bool,    // a row out of view, only there for VoiceOver
 	row:        int,     // in the list of the sidebar, also for the buttons on a row; -1 elsewhere, -2 and down in the palette
 	focus:      Focus,   // of a field

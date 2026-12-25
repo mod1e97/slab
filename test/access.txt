@@ -67,6 +67,9 @@ access-select 230 0
 expect-line 9 211 230+0 Added: 	async run(limit = 25): Promise<void> {
 access-select 229 5
 expect-sel limit
+# up to the very end
+access-select 531 2
+expect-sel }\n
 access-focus src/app.ts, modified
 expect-focus Row src/app.ts, modified
 expect-access AXButton Stage app.ts +press
@@ -116,7 +119,21 @@ key right 2
 expect-access AXSplitter Sidebar Edge 64 +more
 key enter
 expect-access AXSplitter Sidebar Edge 66 +more
+# not further than it can go
+key left 40
+expect-access AXSplitter Sidebar Edge 42 +more
+key enter
 access-more Changes and Graph
 expect-focus Splitter Changes and Graph
 key enter
 expect-splits 0.00 0.00
+
+# a toggle says that it changed, also when the focus is elsewhere
+open src/app.ts
+wait
+key cmd+f
+wait
+expect-focus Field Find
+access-press Match Case
+expect-said AXValueChanged
+expect-focus Field Find

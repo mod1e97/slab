@@ -918,6 +918,7 @@ Repo :: struct {
 	stale, stale_log, running, log_running: bool,
 	log_limit:    int,
 	folded:       bool, // in the list of changes
+	shut:         [2]bool, // its staged changes, the others
 	failed:       bool, // the last git status
 	draft:        string, // commit message, while another repository is current
 	used:         int, // higher is more recent, 0 is never

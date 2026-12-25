@@ -159,7 +159,8 @@ access_classes :: proc() {
 			case "accessibilityPerformIncrement", "accessibilityPerformDecrement": return it.role == .Splitter
 			case "accessibilityPerformShowMenu": return it.menu
 			case "isAccessibilityDisclosed", "setAccessibilityDisclosed:": return it.fold != .None
-			case "accessibilityDisclosureLevel", "accessibilityIndex", "isAccessibilitySelected", "accessibilityChildren": return it.role == .Row
+			case "accessibilityDisclosureLevel", "accessibilityIndex", "isAccessibilitySelected": return it.role == .Row
+			case "accessibilityChildren": return it.role == .Row || it.role == .Tab // a tab has its Close button
 			case "accessibilityValue": return it.role == .Toggle || it.role == .Tab || it.role == .Label || it.role == .Splitter
 			}
 			return true

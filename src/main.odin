@@ -224,7 +224,7 @@ confirm :: proc(title, detail, action: string, lost := false) -> bool {
 	a->setInformativeText(nsstr(detail))
 	yes := a->addButtonWithTitle(nsstr(lost ? fmt.tprintf("%s  ⌘⌫", action) : action))
 	if lost {
-		yes->setKeyEquivalent(NS.AT("\x08"))
+		yes->setKeyEquivalent(NS.AT("\x7f")) // what ⌫ sends; \x08 never matches
 		yes->setKeyEquivalentModifierMask({.Command})
 	}
 	a->addButtonWithTitle(NS.AT("Cancel"))
@@ -339,7 +339,7 @@ make_view_class :: proc() -> ObjC.Class {
 		}
 		k := menu_keys[item->tag()]
 		if k.r == 'g' && .Ctrl not_in k.mods {
-			diff := app.active < len(app.tabs) && app.tabs[app.active].diff != nil
+			diff := active_diff() != nil && !app.find_open
 			if .Shift in k.mods do item->setTitle(diff ? NS.AT("Previous Change") : NS.AT("Find Previous"))
 			else do item->setTitle(diff ? NS.AT("Next Change") : NS.AT("Find Next"))
 		}

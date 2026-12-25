@@ -93,15 +93,17 @@ diff_key :: proc(d: ^Diff, k: Key, page: int) -> bool {
 	}
 	if .Ctrl in k.mods do return false
 	if len(d.side[d.picked].text) == 0 do d.picked = 1 - d.picked
-	s := &d.side[d.picked]
 	if top := int(d.scroll.y/gfx.line_h); d.anchor == d.cursor { // from what is in view
-		if row, _ := diff_row(d, d.picked, line_index(s.lines[:], d.cursor)); row < top || row > top + page {
-			for r in d.rows[min(top + 1, len(d.rows) - 1):] do if n := d.picked == 0 ? r.l : r.r; n >= 0 {
-				d.anchor, d.cursor = s.lines[n], s.lines[n]
-				break
+		if row, _ := diff_row(d, d.picked, line_index(d.side[d.picked].lines[:], d.cursor)); row < top || row > top + page {
+			seek: for side in ([2]int{d.picked, 1 - d.picked}) do for r in d.rows[min(top + 1, len(d.rows) - 1):] do if n := side == 0 ? r.l : r.r; n >= 0 {
+				d.picked = side // the other one goes on where this one ends
+				d.cursor = d.side[side].lines[n]
+				d.anchor = d.cursor
+				break seek
 			}
 		}
 	}
+	s := &d.side[d.picked]
 	if .Shift not_in k.mods {
 		to := k.code == KEY_LEFT ? 0 : 1
 		if len(d.side[to].text) == 0 do return true
@@ -122,6 +124,28 @@ diff_key :: proc(d: ^Diff, k: Key, page: int) -> bool {
 	d.follow = true
 	diff_tell(d)
 	return true
+}
+
+// Where the needle is, from top to bottom. A line that is the same on both sides counts once.
+// before and after: how many of them are in front of the selection, and the first that is not in front of its end.
+Diff_Hit :: struct {side, at: int}
+diff_find :: proc(d: ^Diff, needle: string) -> (hits: [dynamic]Diff_Hit, before, after: int) {
+	hits.allocator = context.temp_allocator
+	lo, hi := diff_selection(d)
+	picked := d.side[d.picked].lines[:]
+	here, _ := diff_row(d, d.picked, line_index(picked, lo))
+	for row, i in d.rows do for n, side in ([2]int{row.l, row.r}) do if n >= 0 && (row.changed || side == 1) {
+		s := &d.side[side]
+		start := s.lines[n]
+		text := transmute([]u8)side_line(s, n)
+		for at := find_next(text, needle, 0, app.match_case); at >= 0; at = find_next(text, needle, at + len(needle), app.match_case) {
+			append(&hits, Diff_Hit{side, start + at})
+			above := i < here || i == here && side < d.picked
+			if above || i == here && side == d.picked && start + at < lo do before = len(hits)
+			if above || i == here && side == d.picked && start + at < hi do after = len(hits)
+		}
+	}
+	return
 }
 
 // Moves the cursor of what VoiceOver reads to the one in the diff.

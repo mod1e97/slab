@@ -59,6 +59,7 @@ FONT_TAG :: Font_Id(4)
 FONT_MONO :: Font_Id(5) // code in lists
 FONT_UI_ITALIC :: Font_Id(6)
 FONT_TITLE :: Font_Id(7)
+FONT_CODE_ITALIC :: Font_Id(8) // comments
 
 Glyph_Key :: struct {font: Font_Id, glyph: CG.Glyph}
 Glyph_Slot :: struct {u, v, w, h: u16, ox, oy: f32}
@@ -79,7 +80,7 @@ gfx: struct {
 	size:          [2]f32, // units
 	px:            [2]int,
 	fonts:         [dynamic]CT.FontRef, // indexed by Font_Id, fallbacks appended
-	base:          [8]Font,
+	base:          [9]Font,
 	cell:          f32, // code cell width in units
 	line_h:        f32, // code line height in units
 	glyphs:        map[Glyph_Key]Glyph_Slot,
@@ -164,6 +165,7 @@ gfx_set_fonts :: proc(scale: f32) {
 	italic := CT.FontCreateCopyWithSymbolicTraits(ui, 0, nil, {.Italic}, {.Italic})
 	make_font(italic != nil ? italic : CT.FontRef(CF.Retain(CF.TypeRef(ui))), 6)
 	make_font(CT.FontCreateUIFontForLanguage(.EmphasizedSystem, 22 * s, nil), 7)
+	make_font(code_font("JetBrainsMono-Italic", "Menlo-Italic", 15 * s), 8)
 
 	code := &gfx.base[0]
 	gfx.cell = code.advances['0'] / scale
@@ -426,7 +428,7 @@ rune_cells :: proc(r: rune) -> int {
 TAB_CELLS :: 4
 
 // Draws code on the cell grid, starting at column col. Returns the end column.
-code_text :: proc(s: string, x: f32, col: int, y: f32, color: Color) -> int {
+code_text :: proc(s: string, x: f32, col: int, y: f32, color: Color, font := FONT_CODE) -> int {
 	base := baseline(FONT_CODE, y, gfx.line_h)
 	ox, cell := x*gfx.scale, gfx.cell*gfx.scale
 	col := col
@@ -438,7 +440,7 @@ code_text :: proc(s: string, x: f32, col: int, y: f32, color: Color) -> int {
 				i += 1
 				continue
 			}
-			if is_ligature_char(c) {
+			if font == FONT_CODE && is_ligature_char(c) {
 				n := 1
 				for i + n < len(s) && n < 8 && is_ligature_char(s[i + n]) do n += 1
 				if n > 1 {
@@ -453,7 +455,7 @@ code_text :: proc(s: string, x: f32, col: int, y: f32, color: Color) -> int {
 				}
 			}
 			if c > ' ' {
-				slot := glyph_slot(FONT_CODE, gfx.base[0].glyphs[c])
+				slot := glyph_slot(font, gfx.base[font].glyphs[c])
 				put_slot(slot, ox + f32(col)*cell + slot.ox, base + slot.oy, color)
 			}
 			col += 1
@@ -461,7 +463,7 @@ code_text :: proc(s: string, x: f32, col: int, y: f32, color: Color) -> int {
 			continue
 		}
 		r, n := utf8.decode_rune_in_string(s[i:])
-		g := rune_glyph(FONT_CODE, r)
+		g := rune_glyph(font, r)
 		slot := glyph_slot(g.font, g.glyph)
 		put_slot(slot, ox + f32(col)*cell + slot.ox, base + slot.oy, color)
 		col += rune_cells(r)

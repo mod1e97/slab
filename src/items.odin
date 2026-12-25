@@ -222,6 +222,11 @@ tip_ui :: proc() {
 	w := math.ceil(text_width(FONT_SMALL, at.tip)) + 18
 	r := Rect{at.r.x + at.r.w*0.5 - w*0.5, at.r.y + at.r.h + 5, w, 24}
 	if at.role == .Row do r.x, r.y = at.r.x - w - 8, at.r.y - 1
+	else if at.row >= 0 { // over its own row and not the next one, in front of the buttons there
+		r.x = at.r.x
+		for it in items do if it.row == at.row && it.role == .Button do r.x = min(r.x, it.r.x)
+		r.x, r.y = r.x - w - 6, at.r.y - 1
+	}
 	else if r.y + r.h > gfx.size.y - 4 do r.y = at.r.y - r.h - 5
 	r.x = clamp(r.x, 6, max(gfx.size.x - w - 6, 6))
 	floating(r)

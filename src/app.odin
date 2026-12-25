@@ -193,6 +193,10 @@ active_buffer :: proc() -> ^Buffer {
 	return app.active < len(app.tabs) ? app.tabs[app.active].buf : nil
 }
 
+active_diff :: proc() -> ^Diff {
+	return app.active < len(app.tabs) ? app.tabs[app.active].diff : nil
+}
+
 open_file :: proc(path: string, preview := false) -> ^Buffer {
 	app.focus = .Editor
 	app.tab_reveal = true
@@ -767,8 +771,19 @@ replace_matches :: proc(sb: ^strings.Builder, text: []u8, needle, with: string, 
 find_step :: proc(dir: int) {
 	b := active_buffer()
 	needle := string(app.find.text[:])
-	if b == nil || needle == "" do return
+	if needle == "" do return
 	if !app.match_case do needle = strings.to_lower(needle, context.temp_allocator)
+	if d := active_diff(); d != nil {
+		hits, before, after := diff_find(d, needle)
+		if len(hits) == 0 do return
+		hit := hits[dir > 0 ? after % len(hits) : (before + len(hits) - 1) % len(hits)]
+		d.picked = hit.side
+		d.anchor, d.cursor = hit.at, hit.at + len(needle)
+		d.follow = true
+		diff_tell(d)
+		return
+	}
+	if b == nil do return
 	lo, hi := selection(b)
 	at := -1
 	if dir > 0 {
@@ -791,8 +806,11 @@ find_live :: proc() { // while typing: stay on the current match when it still f
 	if b := active_buffer(); b != nil {
 		b.cursor, _ = selection(b)
 		b.anchor = b.cursor
-		find_step(1)
+	} else if d := active_diff(); d != nil {
+		d.cursor, _ = diff_selection(d)
+		d.anchor = d.cursor
 	}
+	find_step(1)
 }
 
 replace_one :: proc(all: bool) {
@@ -824,6 +842,7 @@ replace_one :: proc(all: bool) {
 
 commit_now :: proc() {
 	msg := strings.trim_space(string(app.commit.text[:]))
+	if msg == "" do set_field(&app.commit, "") // so that the field can say what is missing
 	if app.git.status == nil || len(app.git.status.changes) == 0 && app.git.status.joining == .No do return
 	names := make([dynamic]string, context.temp_allocator)
 	for c in app.git.status.changes do if is_conflict(c) do append(&names, strings.clone(c.path, context.temp_allocator))
@@ -979,22 +998,22 @@ command :: proc(c: Command, run := true) -> (ok: bool) {
 // Whether a key of the menu bar has something to do now.
 key_applies :: proc(k: Key) -> bool {
 	b := active_buffer()
-	diff := app.active < len(app.tabs) && app.tabs[app.active].diff != nil
+	d := active_diff()
 	switch k.r {
 	case 'n', 'p', 'e': return app.root != ""
 	case 'r': return app.multi
 	case 's': return b != nil && (b.dirty || b.conflict || b.save_error != nil)
 	case 't': return len(app.closed) > 0
 	case '/': return b != nil && !b.binary && app.focus == .Editor
-	case 'f', 'h': return .Shift in k.mods ? app.root != "" : b != nil && !b.binary
+	case 'f', 'h': return .Shift in k.mods ? app.root != "" : b != nil ? !b.binary : d != nil && d.loaded && !d.binary
 	case 'g':
 		if .Ctrl in k.mods do return .Shift in k.mods ? app.root != "" : b != nil && !b.binary
-		return diff || b != nil && len(app.find.text) > 0
+		return d != nil || b != nil && len(app.find.text) > 0
 	case 'z':
 		f := focused()
 		return f != nil && (.Shift in k.mods ? f.edit_at < len(f.edits) : f.edit_at > 0)
 	case 'x', 'v': return focused() != nil && !focused().binary
-	case 'c', 'a': return diff || focused() != nil && !focused().binary
+	case 'c', 'a': return d != nil || focused() != nil && !focused().binary
 	case '\t': return len(app.tabs) > 1
 	}
 	return true
@@ -1037,10 +1056,14 @@ insert_text :: proc(s: string) {
 }
 
 selected_text :: proc() -> string { // one line of it, to seed a search
-	b := active_buffer()
-	if b == nil do return ""
-	lo, hi := selection(b)
-	s := string(b.text[lo:hi])
+	s: string
+	if b := active_buffer(); b != nil {
+		lo, hi := selection(b)
+		s = string(b.text[lo:hi])
+	} else if d := active_diff(); d != nil {
+		lo, hi := diff_selection(d)
+		s = string(d.side[d.picked].text[lo:hi])
+	}
 	return strings.contains(s, "\n") ? "" : strings.clone(s, context.temp_allocator)
 }
 
@@ -1074,7 +1097,7 @@ handle_key :: proc(k: Key) -> bool {
 			app.focus = .Editor
 		} else if app.find_open do app.find_open = false
 		else if b != nil do b.anchor = b.cursor
-		else if app.active < len(app.tabs) do app.tabs[app.active].diff.anchor = app.tabs[app.active].diff.cursor
+		else if d := active_diff(); d != nil do d.anchor = d.cursor
 		return true
 	}
 	if ctrl && k.code == KEY_TAB {
@@ -1102,7 +1125,7 @@ handle_key :: proc(k: Key) -> bool {
 		return true
 	case 'r':
 		if app.multi do open_palette(.Repos)
-		else do notify("Open a folder with several repositories in it to switch between them")
+		else do notify("Open a folder with several repositories in it to switch between them.")
 		return true
 	case 's':
 		if b != nil do buffer_save(b)
@@ -1144,7 +1167,7 @@ handle_key :: proc(k: Key) -> bool {
 			app.focus = .Search
 			return true
 		}
-		if b == nil do return true
+		if !key_applies(k) do return true
 		if s := selected_text(); s != "" && app.focus == .Editor do set_field(&app.find, s)
 		app.find.anchor, app.find.cursor = 0, len(app.find.text)
 		app.find_open = true
@@ -1162,7 +1185,7 @@ handle_key :: proc(k: Key) -> bool {
 		app.focus = len(app.search.text) == 0 ? .Search : .Search_With
 		return true
 	case 'g':
-		if app.active < len(app.tabs) && app.tabs[app.active].diff != nil do app.tabs[app.active].diff.jump = shift ? -1 : 1
+		if d := active_diff(); d != nil && !app.find_open do d.jump = shift ? -1 : 1
 		else do find_step(shift ? -1 : 1)
 		return true
 	case '=', '+': zoom(app.zoom + 1.0/15); return true
@@ -1226,8 +1249,7 @@ handle_key :: proc(k: Key) -> bool {
 			return true
 		}
 	case .Editor:
-		if app.active < len(app.tabs) && app.tabs[app.active].diff != nil {
-			d := app.tabs[app.active].diff
+		if d := active_diff(); d != nil {
 			page := gfx.size.y - 160
 			if cmd && !d.binary do switch k.r {
 			case 'c':

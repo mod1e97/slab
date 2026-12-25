@@ -240,8 +240,12 @@ test_run :: proc(script: string) {
 		case "wait": settle()
 		case "expect": check(n, "text", string(active_buffer().text[:]), unescape(rest), &failed)
 		case "expect-sel":
-			lo, hi := selection(active_buffer())
-			check(n, "selection", string(active_buffer().text[lo:hi]), unescape(rest), &failed)
+			got := selected_text()
+			if b := active_buffer(); b != nil {
+				lo, hi := selection(b)
+				got = string(b.text[lo:hi])
+			}
+			check(n, "selection", got, unescape(rest), &failed)
 		case "expect-file":
 			name, _, want := strings.partition(rest, " ")
 			got, _ := os.read_entire_file(strings.concatenate({app.root, "/", name}), context.allocator)
@@ -322,7 +326,7 @@ test_access_tree :: proc(list: ^NS.Array, sb: ^strings.Builder, depth: int) {
 			if intrinsics.objc_send(bool, obj, "isAccessibilitySelectorAllowed:", ObjC.sel_registerName(a[0])) do fmt.sbprintf(sb, " +%s", a[1])
 		}
 		strings.write_string(sb, "\n")
-		if role == "AXRow" || role == "AXRadioButton" || role == "AXOutline" || role == "AXTabGroup" do test_access_tree(intrinsics.objc_send(^NS.Array, obj, "accessibilityChildren"), sb, depth + 1)
+		if intrinsics.objc_send(bool, obj, "isAccessibilitySelectorAllowed:", ObjC.sel_registerName("accessibilityChildren")) do test_access_tree(intrinsics.objc_send(^NS.Array, obj, "accessibilityChildren"), sb, depth + 1)
 	}
 }
 

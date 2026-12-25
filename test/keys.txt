@@ -220,6 +220,31 @@ type x
 wait
 expect-focus Field Message (⌘↩ to commit on “main”)
 
+# spaces are no message either
+key backspace
+key space 2
+menu Commit
+wait
+expect-focus Field Write a commit message first
+
+# find in a diff: a line that is the same on both sides counts once, and ⌘G goes to the matches
+key cmd+w
+changes src/app.ts
+wait
+key cmd+f
+type LIMIT
+wait
+expect-item Label 1 of 3
+expect-sel limit
+key enter 2
+expect-item Label 3 of 3
+key enter
+expect-item Label 1 of 3
+key shift+cmd+g
+expect-item Label 3 of 3
+key esc
+expect-focus Text src/app.ts, Working Tree, 2 changes
+
 # what is in the menu of a change, and Stage from it
 key shift+ctrl+g
 key home

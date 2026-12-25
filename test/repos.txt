@@ -160,6 +160,23 @@ sh git init -q later; echo x > later/x.txt
 wait
 expect-counts later=1 shop=1 shop-api=1 site=1
 expect-repo site
+# without a commit its changes are still not in the list of commits
+view git
+key cmd+r
+type later
+wait
+key enter
+wait
+expect-repo later
+expect-access AXOutline Changes
+expect-rows 12 12
+expect-rows commits 0 0
+key cmd+r
+type site
+wait
+key enter
+wait
+view files
 sh rm -rf later ../gone; mv site ../gone
 wait
 expect-counts shop=1 shop-api=1

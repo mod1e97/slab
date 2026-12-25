@@ -33,7 +33,7 @@ Needs macOS 14 or later (only tried on Apple silicon), [Odin](https://odin-lang.
 | ⌘P, ⌃G | go to file, go to line |
 | ⌘R | switch repository, when the folder holds several |
 | ⌘O, ⌘N | open folder or file, new file (`a/b/c.ts` makes the folders) |
-| ⌘F, ⌘G, ⇧⌘G | find in the file, next, previous; in a diff the next and previous change |
+| ⌘F, ⌘G, ⇧⌘G | find in the file or the diff, next, previous; without find, the next and previous change of a diff |
 | ⇧⌘F, ⇧⌘E, ⌃⇧G | search in files, files, source control |
 | ⇧⌘H, ⌘↩ | replace in files, replace all in files (in the replace box; asks first) |
 | ⌘W, ⇧⌘T, ⌘1–9 | close tab, reopen, switch |

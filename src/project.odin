@@ -194,7 +194,7 @@ job_run :: proc(j: ^Job) {
 	case .Log:
 		out: string
 		out, j.ok = git(j.repo, "log", "--branches", "--remotes", "HEAD", "--topo-order", "--decorate=full", "-n", fmt.aprint(j.n),
-			"--format=%H%x1f%P%x1f%D%x1f%an%x1f%ar%x1f%s", "-z")
+			"--format=%H%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s", "-z")
 		if j.ok do parse_log(j, out)
 	case .Op:
 		env := op_env()
@@ -339,6 +339,10 @@ is_conflict :: proc(c: Change) -> bool {
 	return c.x == 'U' || c.y == 'U' || c.x == 'A' && c.y == 'A' || c.x == 'D' && c.y == 'D'
 }
 
+one_sided :: proc(c: Change) -> bool { // a conflict about whether there is a file, not about what is in it
+	return is_conflict(c) && (c.x != c.y || c.x == 'D')
+}
+
 is_marker :: proc(line: string) -> bool { // what git writes around the two versions
 	for m in ([]string{"<<<<<<< ", "||||||| ", ">>>>>>> "}) do if strings.has_prefix(line, m) do return true
 	return line == "=======" || line == "|||||||"
@@ -356,7 +360,8 @@ parse_log :: proc(j: ^Job, out: string) {
 	for record in strings.split(out, "\x00") {
 		f := strings.split(record, "\x1f")
 		if len(f) != 6 do continue
-		c := Commit{hash = f[0], parents = strings.fields(f[1]), refs = f[2], author = f[3], when_ = f[4], subject = f[5]}
+		unix, _ := strconv.parse_i64(f[4])
+		c := Commit{hash = f[0], parents = strings.fields(f[1]), refs = f[2], author = f[3], when_ = ago(unix), subject = f[5]}
 		lane := -1
 		for hash, i in lanes {
 			if hash != "" do c.up |= 1 << uint(i)
@@ -609,6 +614,7 @@ git_reason :: proc(said: string) -> string {
 	KNOWN :: [][2]string{
 		{"would be overwritten", "It would overwrite files that you changed. Commit or discard those changes first."},
 		{"cannot pull with rebase", "A pull that rebases needs all changes to be committed. Commit or discard them first."},
+		{"mark them as resolved using git add", "Going on needs all changes to be staged. Stage or discard the others first."},
 		{"[rejected]", "There are new commits on the other side. Sync again to get them first."},
 		{"Could not resolve host", "The server was not found. Check the internet connection."},
 		{"Connection refused", "The server did not answer. Check the internet connection."},
@@ -834,6 +840,9 @@ job_finished :: proc(j: ^Job) {
 		if !j.ok {
 			job_free(j)
 			return
+		}
+		if app.notice_until == {} && !app.notice_bad && r.status != nil && slice.any_of_proc(r.status.changes[:], is_conflict) && !slice.any_of_proc(j.changes[:], is_conflict) {
+			app.notice_until = time.tick_now() // it was about the conflicts, solved outside the app
 		}
 		job_free(r.status)
 		r.status = j

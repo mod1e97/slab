@@ -879,6 +879,10 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 			}
 		}
 		if lo < hi && lo <= start + len(s) && hi > start do mark_range(s, max(lo - start, 0), min(hi - start, len(s)), x0, y, theme.selection, hi > start + len(s))
+		if theme.strong && app.find_open && needle != "" && hi - lo == len(needle) && lo >= start && hi <= start + len(s) { // the current one
+			c0 := col_of(s, lo - start)
+			outline({x0 + f32(c0)*cell, y, f32(col_of(s, hi - start) - c0)*cell, lh}, theme.accent, 2, 2)
+		}
 		for p in ([2]int{bracket, partner}) do if p >= start && p < start + len(s) && partner >= 0 {
 			outline({x0 + f32(col_of(s, p - start))*cell - 1, y, cell + 2, lh}, theme.dim, 2, 1)
 		}
@@ -1294,6 +1298,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 				if lo <= start + len(s) && hi > start {
 					c0, c1 := col_of(s, max(lo - start, 0)), col_of(s, min(hi - start, len(s)))
 					fill({tx + f32(c0)*gfx.cell, y, f32(c1 - c0 + (hi > start + len(s) ? 1 : 0))*gfx.cell, lh}, theme.selection)
+					if needle != "" && hi - lo == len(needle) do outline({tx + f32(c0)*gfx.cell, y, f32(c1 - c0)*gfx.cell, lh}, theme.accent, 2, theme.strong ? 2 : 1) // the current one
 				}
 			}
 			code_line(d.lang, s, d.side[side].states[n], tx, y, depth[side])
@@ -1680,7 +1685,7 @@ git_ui :: proc(r: Rect) {
 		for c in st.changes do if is_conflict(c) do n += 1
 		if button(n == 1 ? "Resolve Conflict" : fmt.tprintf("Resolve %d Conflicts", n), br, tip = n == 1 ? "Edit the file, then stage it" : "Edit the files, then stage them") do commit_now()
 	case st.joining != .No:
-		if button(st.joining == .Merge ? "Finish Merge" : "Continue Rebase", br, idle, "⌘↩") do commit_now()
+		if button(st.joining == .Merge ? "Finish Merge" : "Continue Rebase", br, idle, "⌘↩", st.joining == .Merge ? "Commit the merge, with what is staged" : "Commit what is staged and go on") do commit_now()
 	case len(st.changes) > 0:
 		staged := count_groups(app.git)[0] > 0
 		if button(staged ? "Commit Staged" : "Commit All", br, idle, "⌘↩", staged ? "Commit what is staged" : "Nothing is staged, so every change is committed") do commit_now()

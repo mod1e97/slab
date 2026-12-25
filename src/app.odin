@@ -296,9 +296,15 @@ open_change :: proc(c: Change, staged: bool) {
 				break
 			}
 		}
-		if (c.x == 'D') != (c.y == 'D') { // nothing in the file tells; for git a rebase puts your commits on the other side
-			mine := (c.x == 'D') == (app.git.status.joining != .Rebase)
-			notify(fmt.tprintf("%s\nStage it to keep it, or delete it and stage that.", fmt.tprintf(mine ? "You deleted %s and the other side changed it." : "The other side deleted %s and you changed it.", c.path)), stay = true)
+		if one_sided(c) { // nothing in the file tells; for git a rebase puts your commits on the other side
+			ours := app.git.status.joining != .Rebase
+			said, then: string
+			switch {
+			case c.x == c.y: said, then = "Both sides renamed or deleted %s.", "Stage it, then keep the file with the name you want."
+			case c.x == 'D' || c.y == 'D': said = (c.x == 'D') == ours ? "You deleted %s and the other side changed it." : "The other side deleted %s and you changed it."
+			case: said = (c.x == 'A') == ours ? "Only your side has a file named %s." : "Only the other side has a file named %s."
+			}
+			notify(fmt.tprintf("%s\n%s", fmt.tprintf(said, c.path), then != "" ? then : "Stage it to keep it, or delete it and stage that."), stay = true)
 		}
 	} else if staged {
 		open_diff(c.path, old, "Index", c.x == 'A' ? "-" : fmt.tprintf("HEAD:%s", old), c.x == 'D' ? "-" : fmt.tprintf(":%s", c.path))
@@ -903,9 +909,9 @@ commit_now :: proc() {
 	}
 	if len(names) > 0 {
 		open_change(first, false)
-		if len(names) == 1 && (first.x == 'D') != (first.y == 'D') do return // it said what to do
+		if one_sided(first) do return // it said what to do
 		if len(names) == 1 do notify(fmt.tprintf("%s is in conflict. Edit it to what it should be, then stage it and %s.", names[0], next), stay = true)
-		else do notify(fmt.tprintf("%d files are in conflict: %s. Edit or delete them, then stage them and %s.", len(names), strings.join(names[:], ", ", context.temp_allocator), next), stay = true)
+		else do notify(fmt.tprintf("%d files are in conflict: %s. Edit them to what they should be, then stage them and %s.", len(names), strings.join(names[:], ", ", context.temp_allocator), next), stay = true)
 		return
 	}
 	if msg == "" && join == .No {
@@ -921,10 +927,9 @@ commit_now :: proc() {
 	save_all()
 	staged := false
 	for c in app.git.status.changes do if c.x != ' ' && c.x != '?' do staged = true
-	if join != .No { // git has a message for these
+	if join != .No { // git has a message for these; what is not staged stays a change
 		ops := make([dynamic][]string, context.temp_allocator)
-		if !staged do append(&ops, []string{"add", "-A"})
-		if msg != "" && (join == .Merge || len(app.git.status.changes) > 0) do append(&ops, []string{"commit", "-m", msg}) // a rebase skips a commit with nothing left in it
+		if msg != "" && (join == .Merge || staged) do append(&ops, []string{"commit", "-m", msg}) // a rebase skips a commit with nothing left in it
 		else if join == .Merge do append(&ops, []string{"commit", "--no-edit", "--cleanup=strip"})
 		if join == .Rebase do append(&ops, []string{"rebase", "--continue"})
 		git_op(app.git, join == .Merge ? "Finish Merge" : "Continue Rebase", ..ops[:])

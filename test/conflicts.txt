@@ -117,6 +117,14 @@ wait
 sh git checkout -q --ours b.txt; git add b.txt
 wait
 expect-item Button Continue Rebase
+# not with other changes around, and they are not taken along
+sh echo changed > README.md
+wait
+commit
+wait
+expect-said Continue Rebase failed\nGoing on needs all changes to be staged. Stage or discard the others first.
+sh git checkout -q README.md
+wait
 message Theirs after all
 commit
 wait
@@ -171,6 +179,68 @@ wait
 expect-tab c.txt
 expect-said The other side deleted c.txt and you changed it.\nStage it to keep it, or delete it and stage that.
 sh git merge --abort; git reset -q --hard origin/main; git config pull.rebase true
+wait
+
+# solved with what git has already, so nothing is staged: a file nobody staged stays out of the merge
+sh cd ../other; git pull -q; echo theirs > d.txt; git commit -qam "Their d"; git push -q; cd ../work; git config pull.rebase false; echo mine > d.txt; git commit -qam "My d"
+wait
+sync
+wait
+expect-said Both sides changed the same files\nResolve those marked with C and stage them to go on.
+sh git checkout -q --ours d.txt; git add d.txt; echo x > scratch.txt
+wait
+# what was said about the conflict goes when it is solved outside too
+expect-state changes=1 ahead=1 hits=0 notice=
+commit
+wait
+expect-item Button Branch main
+expect-state changes=1 ahead=2 hits=0 notice=
+sh test "$(git status --porcelain)" = "?? scratch.txt" -a "$(git log -1 --format=%p | wc -w | tr -d ' ')" = 2
+# and out of a rebase
+sh git reset -q --hard origin/main; git config pull.rebase true; git reset -q --hard HEAD~1; echo mine > d.txt; git commit -qam "My d"; echo y > e.txt; git add e.txt; git commit -qm "Add e"
+wait
+sync
+wait
+expect-item Button Resolve Conflict
+sh git checkout -q --ours d.txt; git add d.txt
+wait
+message Not used
+commit
+wait
+expect-item Button Branch main
+expect-state changes=1 ahead=1 hits=0 notice=
+sh test "$(git status --porcelain)" = "?? scratch.txt"
+sh rm scratch.txt; git reset -q --hard origin/main; git config pull.rebase false
+wait
+
+# both sides gave a file another name
+sh cd ../other; git pull -q; git mv d.txt theirs.txt; git commit -qm "Rename d"; git push -q; cd ../work; git mv d.txt mine.txt; git commit -qm "Rename d too"
+wait
+sync
+wait
+commit
+wait
+expect-said Both sides renamed or deleted d.txt.\nStage it, then keep the file with the name you want.
+changes mine.txt
+wait
+expect-said Only your side has a file named mine.txt.\nStage it to keep it, or delete it and stage that.
+changes theirs.txt
+wait
+expect-said Only the other side has a file named theirs.txt.\nStage it to keep it, or delete it and stage that.
+confirm yes
+stage d.txt
+wait
+stage theirs.txt
+wait
+sh rm mine.txt
+stage mine.txt
+wait
+expect-item Button Finish Merge
+commit
+wait
+expect-state changes=0 ahead=2 hits=0 notice=
+sh test "$(git ls-files | grep -c 'd.txt\|mine.txt\|theirs.txt')" = 1
+sh git mv theirs.txt d.txt; git commit -qm "Name it d again"; git push -q; git config pull.rebase true; cd ../other; git pull -q
 wait
 
 # a rebase needs a clean tree, git's words for that are not shown

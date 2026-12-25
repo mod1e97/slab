@@ -24,6 +24,8 @@ Diff :: struct {
 	lists:   [2][dynamic]Diff_Row, // side by side, and stacked: the removed lines of a change above the added ones
 	rows:    []Diff_Row, // the list that is shown
 	stacked: bool,
+	both:    bool, // there is text on both sides, so they can be next to each other
+	roomy:   bool, // and they fit
 	longest: int, // columns of the longest line in and next to the changes
 	lang:    Lang,
 	scroll:  [2]f32,

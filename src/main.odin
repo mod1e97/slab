@@ -346,6 +346,7 @@ make_view_class :: proc() -> ObjC.Class {
 		if item->action() == intrinsics.objc_find_selector("menuCommand:") {
 			c := Command(item->tag())
 			if c == .Match_Case do item->setState(app.match_case ? 1 : 0)
+			if d := active_diff(); c == .Side_By_Side do item->setState(d != nil && diff_halves(d) ? 1 : 0)
 			if st := app.git.status; st != nil && st.joining != .No {
 				merge := st.joining == .Merge
 				if c == .Commit do item->setTitle(slice.count_proc(st.changes[:], is_conflict) > 1 ? NS.AT("Resolve Conflicts") : slice.any_of_proc(st.changes[:], is_conflict) ? NS.AT("Resolve Conflict") : merge ? NS.AT("Finish Merge") : NS.AT("Continue Rebase"))
@@ -551,6 +552,7 @@ make_menu :: proc() {
 	press(m, "Source Control", "g", {.Ctrl, .Shift})
 	press(m, "Hide Sidebar", "b")
 	run(m, "Collapse All Folders", .Collapse_All)
+	run(m, "Diff Side by Side", .Side_By_Side)
 	line(m)
 	press(m, "Zoom In", "+")
 	press(m, "Zoom Out", "-")

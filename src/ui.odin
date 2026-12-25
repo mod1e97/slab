@@ -792,11 +792,10 @@ editor_ui :: proc(b: ^Buffer, r: Rect) {
 	b.drawn = {x0, r.y - b.scroll.y}
 
 	stick: [5]int
-	sticks := sticky_lines(b, first, &stick)
-	for more := sticks; sticks < len(stick) && more > 0; { // the first line below them can be in one that they cover
-		below: [5]int
-		if more = sticky_lines(b, min(first + sticks, len(b.lines) - 1), &below); more <= sticks do break
-		stick, sticks = below, more
+	sticks := 0
+	for covered in 0 ..= len(stick) { // they are what encloses the first line that they don't cover
+		sticks = sticky_lines(b, min(first + covered, len(b.lines) - 1), &stick)
+		if sticks <= covered do break
 	}
 	sticky_h := f32(sticks)*lh
 
@@ -1102,9 +1101,7 @@ find_ui :: proc(r: Rect, draw := false) -> f32 { // the height it covers
 	if d == nil && button("Replace", {x, low, 78, 24}, found > 0, "↩") do replace_one(false)
 	if d == nil && button("Replace All", {x + 84, low, 96, 24}, found > 0, "⌘↩", plain = true) do replace_one(true)
 	if icon_button("textformat", "Match Case", {p.x + p.w - 108, top, 24, 24}, 11, app.match_case, role = .Toggle) {
-		app.match_case = !app.match_case
-		find_live()
-		if app.results != nil do start_search()
+		command(.Match_Case)
 	}
 	if icon_button("chevron.up", "Previous Match", {p.x + p.w - 82, top, 24, 24}, 10, keys = "⇧⌘G", off = found == 0) do find_step(-1)
 	if icon_button("chevron.down", "Next Match", {p.x + p.w - 57, top, 24, 24}, 10, keys = "⌘G", off = found == 0) do find_step(1)
@@ -1117,6 +1114,10 @@ find_ui :: proc(r: Rect, draw := false) -> f32 { // the height it covers
 
 // --- diff: both sides next to each other, or stacked where they don't fit
 
+diff_halves :: proc(d: ^Diff) -> bool {
+	return d.both && (app.diff_as == .Fit ? d.roomy : app.diff_as == .Halves)
+}
+
 diff_ui :: proc(d: ^Diff, r: Rect) {
 	r := r
 	changes := 0
@@ -1126,20 +1127,17 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 	what := !d.loaded ? d.label : d.binary ? fmt.tprintf("%s  ·  binary", d.label) : changes == 0 ? fmt.tprintf("%s  ·  no differences", d.label) : fmt.tprintf("%s  ·  %d change%s", d.label, changes, changes == 1 ? "" : "s")
 	gutter := gutter_width(max(len(d.side[0].lines), len(d.side[1].lines)))
 	// Halves are for when the lines around changes fit in them, or get 120 columns, or when asked for. A new or a deleted file has only one side.
-	roomy := gutter + f32(min(d.longest, 120) + 1)*gfx.cell <= r.w*0.5
-	both := d.loaded && !d.binary && len(d.side[0].text) > 0 && len(d.side[1].text) > 0
-	stacked := !both || (app.diff_as == .Fit ? !roomy : app.diff_as == .Stacked)
-	right := r.x + r.w - (both ? 134 : 106)
+	d.roomy = gutter + f32(min(d.longest, 120) + 1)*gfx.cell <= r.w*0.5
+	d.both = d.loaded && !d.binary && len(d.side[0].text) > 0 && len(d.side[1].text) > 0
+	right := r.x + r.w - (d.both ? 138 : 106)
 	name_right := max(right - text_width(FONT_SMALL, what) - 16, r.x + 16 + (right - r.x - 16)*0.4)
 	x := text(FONT_UI, base_name(rel), r.x + 16, r.y, 30, theme.bright, name_right, middle = true)
 	if s := dir_name(rel); s != "" && s != "." && x + 40 < name_right do x = text(FONT_SMALL, s, x + 8, r.y, 30, theme.dim, name_right, middle = true)
 	text(FONT_SMALL, what, x + 16, r.y, 30, theme.dim, right)
 	jump := d.jump
 	d.jump = 0
-	if both && icon_button("rectangle.split.2x1", "Side by Side", {r.x + r.w - 122, r.y + 3, 24, 24}, 11, !stacked, role = .Toggle) {
-		stacked = !stacked
-		app.diff_as = stacked == !roomy ? .Fit : stacked ? .Stacked : .Halves
-	}
+	if d.both && icon_button("rectangle.split.2x1", "Side by Side", {r.x + r.w - 126, r.y + 3, 24, 24}, 11, diff_halves(d), role = .Toggle) do command(.Side_By_Side)
+	stacked := !diff_halves(d)
 	if icon_button("chevron.up", "Previous Change", {r.x + r.w - 94, r.y + 3, 24, 24}, 11, keys = app.find_open ? "" : "⇧⌘G", off = changes == 0) do jump = -1
 	if icon_button("chevron.down", "Next Change", {r.x + r.w - 68, r.y + 3, 24, 24}, 11, keys = app.find_open ? "" : "⌘G", off = changes == 0) do jump = 1
 	open := icon_button("doc.text", "Open File", {r.x + r.w - 36, r.y + 3, 24, 24}, 11, keys = "↩")
@@ -1406,7 +1404,7 @@ tree_ui :: proc(r: Rect) {
 	section(base_name(app.root), {r.x, r.y, r.w - 86, 28})
 	if icon_button("doc.badge.plus", "New File", {r.x + r.w - 82, r.y + 2, 24, 24}, 12, keys = "⌘N") do open_palette(.New_File, base_dir())
 	if icon_button("folder.badge.plus", "New Folder", {r.x + r.w - 56, r.y + 2, 24, 24}, 12) do open_palette(.New_Folder, base_dir())
-	if icon_button("rectangle.compress.vertical", "Collapse All Folders", {r.x + r.w - 30, r.y + 2, 24, 24}, 11) do command(.Collapse_All)
+	if icon_button("rectangle.compress.vertical", "Collapse All Folders", {r.x + r.w - 30, r.y + 2, 24, 24}, 11, off = len(app.expanded) == 0) do command(.Collapse_All)
 	list := Rect{r.x, r.y + 28, r.w, r.h - 28}
 	old := push_clip(list); defer gfx.clip = old
 	open_path := ""
@@ -1529,8 +1527,7 @@ search_ui :: proc(r: Rect) {
 	field_ui(&app.search, {r.x + 10, r.y + 28, r.w - 50, 28}, .Search, hint)
 	field_ui(&app.search_with, {r.x + 10, r.y + 60, r.w - 20, 28}, .Search_With, "Replace with")
 	if icon_button("textformat", "Match Case", {r.x + r.w - 34, r.y + 30, 24, 24}, 12, app.match_case, role = .Toggle) {
-		app.match_case = !app.match_case
-		start_search()
+		command(.Match_Case)
 	}
 	info := ""
 	if app.results != nil {

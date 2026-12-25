@@ -56,6 +56,13 @@ expect-access AXCheckBox Side by Side +press
 access-press Side by Side
 wait
 expect-access AXCheckBox Side by Side on +press
+# from the menu too
+menu Side_By_Side
+wait
+expect-access AXCheckBox Side by Side +press
+menu Side_By_Side
+wait
+expect-access AXCheckBox Side by Side on +press
 # next to each other in a narrow window too
 size 900 800
 wait

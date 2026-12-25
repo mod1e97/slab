@@ -977,7 +977,7 @@ current_change :: proc() -> (r: ^Repo, c: Change) {
 }
 
 // The commands of the menu bar that have no key everywhere. Without run it only says whether there is something to do.
-Command :: enum {New_Folder, Rename, Trash, Reveal, Replace, Replace_All, Replace_In_Files, Match_Case, Commit, Abort, Sync, Branches, Stage, Unstage, Discard, Stage_All, Unstage_All, Discard_All, Refresh, Collapse_All, Close_Others, Close_All}
+Command :: enum {New_Folder, Rename, Trash, Reveal, Replace, Replace_All, Replace_In_Files, Match_Case, Commit, Abort, Sync, Branches, Stage, Unstage, Discard, Stage_All, Unstage_All, Discard_All, Refresh, Collapse_All, Side_By_Side, Close_Others, Close_All}
 
 command :: proc(c: Command, run := true) -> (ok: bool) {
 	if run && app.pal_mode != .None do close_palette()
@@ -1040,6 +1040,12 @@ command :: proc(c: Command, run := true) -> (ok: bool) {
 			clear(&app.expanded)
 			tree_build()
 		}
+	case .Side_By_Side:
+		d := active_diff()
+		if ok = d != nil && d.both; ok && run {
+			halves := !diff_halves(d)
+			app.diff_as = halves == d.roomy ? .Fit : halves ? .Halves : .Stacked // what would fit anyway is not a choice
+		}
 	case .Close_Others:
 		if ok = len(app.tabs) > 1; ok && run do for i := len(app.tabs) - 1; i >= 0; i -= 1 do if i != app.active do close_tab(i)
 	case .Close_All:
@@ -1069,7 +1075,11 @@ key_applies :: proc(k: Key) -> bool {
 	case 'f', 'h': return .Shift in k.mods ? app.root != "" : b != nil ? !b.binary : d != nil && d.loaded && !d.binary
 	case 'g':
 		if .Ctrl in k.mods do return .Shift in k.mods ? app.root != "" : b != nil && !b.binary
-		return d != nil || b != nil && len(app.find.text) > 0
+		if d != nil && !app.find_open {
+			for row in d.rows do if row.changed do return true
+			return false
+		}
+		return (b != nil || d != nil) && len(app.find.text) > 0
 	case 'z':
 		f := focused()
 		return f != nil && (.Shift in k.mods ? f.edit_at < len(f.edits) : f.edit_at > 0)

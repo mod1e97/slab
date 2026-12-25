@@ -376,6 +376,14 @@ fill :: proc(r: Rect, color: Color, radius: f32 = 0) {
 }
 
 outline :: proc(r: Rect, color: Color, radius, width: f32) {
+	if c := intersect(r, gfx.clip); c != r { // partly out of view: the sides that are left, without the round corners
+		if c.w <= 0 || c.h <= 0 do return
+		fill({r.x, r.y, r.w, width}, color)
+		fill({r.x, r.y + r.h - width, r.w, width}, color)
+		fill({r.x, r.y, width, r.h}, color)
+		fill({r.x + r.w - width, r.y, width, r.h}, color)
+		return
+	}
 	if gfx.quad_count == MAX_QUADS do return
 	s := gfx.scale
 	x0, y0, x1, y1 := math.round(r.x*s), math.round(r.y*s), math.round((r.x + r.w)*s), math.round((r.y + r.h)*s)

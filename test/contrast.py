@@ -12,6 +12,7 @@ def ratio(a, b):
     return (a + 0.05)/(b + 0.05)
 
 bad = 0
+more_token = [float(v) for v in re.search(r"MORE_DARK, MORE_LIGHT :: ([\d.]+), ([\d.]+)", src).groups()]
 more, more_hue = (float(re.search(name + r" :: ([\d.]+)", src)[1]) for name in ("MORE", "MORE_HUE"))
 for name, strong in (("DARK", 0), ("LIGHT", 0), ("DARK", 1), ("LIGHT", 1)):
     body = src[src.index(f"{name} := Theme{{"):]
@@ -28,7 +29,7 @@ for name, strong in (("DARK", 0), ("LIGHT", 0), ("DARK", 1), ("LIGHT", 1)):
         for k in ("added", "modified", "deleted"): one[k] = mix(one[k])
         for k in ("primary", "primary_hot", "primary_down"): one[k] = tuple(int(v*0.75) for v in one[k])
         one["on_primary"] = (255,)*3
-        hues, many["brackets"], tokens = [mix(c) for c in hues], [mix(c, 0.5) for c in many["brackets"]], [mix(c, 0.5) for c in tokens]
+        hues, many["brackets"], tokens = [mix(c) for c in hues], [mix(c, more_token[name == "LIGHT"]) for c in many["brackets"]], [mix(c, more_token[name == "LIGHT"]) for c in tokens]
     rows = [one[k] for k in ("panel", "hover", "selected")]
     code = [one[k] for k in ("editor", "line", "selection", "match")] + many["diff"] + many["diff_strong"]
     checks = [(k, [one[k]], rows + [one["editor"], one["line"]], 4.5) for k in ("text", "dim", "added", "modified", "deleted")]

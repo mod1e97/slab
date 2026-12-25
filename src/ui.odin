@@ -90,6 +90,7 @@ theme_set :: proc(dark, contrast: bool) {
 	if !contrast do return
 	MORE :: 0.6
 	MORE_HUE :: 0.4 // these must stay apart from each other
+	MORE_DARK, MORE_LIGHT :: 0.5, 0.3 // the least that is readable on what is marked
 	t := theme^
 	t.bright = dark ? {255, 255, 255, 255} : {0, 0, 0, 255}
 	more :: proc(c: ^Color, to: Color, much: f32 = MORE_HUE) {
@@ -101,8 +102,8 @@ theme_set :: proc(dark, contrast: bool) {
 	for c in ([]^Color{&t.primary, &t.primary_hot, &t.primary_down}) do more(c, {0, 0, 0, 255}, 0.25)
 	t.on_primary = {255, 255, 255, 255}
 	for &c in t.hue do more(&c, t.bright)
-	for &c in t.brackets do more(&c, t.bright, 0.5)
-	for &c in t.tokens do more(&c, t.bright, 0.5)
+	for &c in t.brackets do more(&c, t.bright, dark ? MORE_DARK : MORE_LIGHT)
+	for &c in t.tokens do more(&c, t.bright, dark ? MORE_DARK : MORE_LIGHT)
 	t.border, t.edge, t.guide, t.thumb, t.off = t.outline, t.outline, theme.edge, t.dim, theme.outline
 	strong = t
 	theme = &strong
@@ -552,7 +553,7 @@ welcome_ui :: proc(r: Rect) {
 
 fill_selected :: proc(r: Rect) {
 	fill(r, theme.selected)
-	if theme.strong do fill({r.x, r.y, 3, r.h}, theme.accent)
+	if theme.strong do outline(r, theme.accent, 0, 2)
 }
 
 status_ui :: proc(r: Rect, note: bool) {
@@ -1202,7 +1203,7 @@ diff_ui :: proc(d: ^Diff, r: Rect) {
 		s := side_line(&d.side[side], n)
 		longest = max(longest, len(s) < LEX_LIMIT ? col_of(s, len(s)) : len(s))
 	}
-	wide := r.w + max(f32(longest + 4)*gfx.cell - min(room[0], room[1]), 0)
+	wide := r.w + max(f32(longest + 1)*gfx.cell - min(room[0], room[1]), 0)
 	if moved { // to what is different, which can be far into a long line
 		d.scroll.x = 0
 		row := d.rows[d.at]

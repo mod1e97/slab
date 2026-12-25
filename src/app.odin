@@ -113,6 +113,7 @@ app: struct {
 	notice_bad:   bool, // something failed
 	notice_shown: int, // bytes. The rest is what git said, for Copy
 	notice_copied: bool,
+	notice_new:    bool, // VoiceOver says it, also when it is the same as the last one
 }
 
 test_clipboard: string
@@ -286,7 +287,18 @@ open_change :: proc(c: Change, staged: bool) {
 	if strings.has_suffix(c.path, "/") do return
 	old := c.old != "" ? c.old : c.path
 	if is_conflict(c) {
-		open_file(strings.concatenate({app.git.path, "/", c.path}, context.temp_allocator))
+		path := strings.concatenate({app.git.path, "/", c.path}, context.temp_allocator)
+		if os.exists(path) { // at the first place to look at
+			open_file(path)
+			if b := active_buffer(); b != nil && b.path == path do for l in 0 ..< len(b.lines) do if is_marker(line_string(b, l)) {
+				go_to(b, l, 0, 0)
+				break
+			}
+		}
+		if (c.x == 'D') != (c.y == 'D') { // nothing in the file tells; for git a rebase puts your commits on the other side
+			mine := (c.x == 'D') == (app.git.status.joining != .Rebase)
+			notify(fmt.tprintf("%s\nStage it to keep it, or delete it and stage that.", fmt.tprintf(mine ? "You deleted %s and the other side changed it." : "The other side deleted %s and you changed it.", c.path)), stay = true)
+		}
 	} else if staged {
 		open_diff(c.path, old, "Index", c.x == 'A' ? "-" : fmt.tprintf("HEAD:%s", old), c.x == 'D' ? "-" : fmt.tprintf(":%s", c.path))
 	} else {
@@ -313,6 +325,7 @@ notify :: proc(s: string, bad := false, stay := false, more := "") { // a failur
 	app.notice_shown = len(s)
 	app.notice_bad = bad
 	app.notice_copied = false
+	app.notice_new = true
 	app.notice_until = {}
 	if !bad && !stay do app.notice_until = time.tick_add(time.tick_now(), 8 * time.Second)
 	win.redraw = true
@@ -882,17 +895,16 @@ commit_now :: proc() {
 	join := app.git.status.joining
 	next := join == .Merge ? "finish the merge" : join == .Rebase ? "continue the rebase" : "commit"
 	names := make([dynamic]string, context.temp_allocator)
-	for c in app.git.status.changes do if is_conflict(c) do append(&names, strings.clone(c.path, context.temp_allocator))
+	first: Change
+	for c in app.git.status.changes do if is_conflict(c) {
+		if len(names) == 0 do first = c
+		append(&names, strings.clone(c.path, context.temp_allocator))
+	}
 	if len(names) > 0 {
-		if path := strings.concatenate({app.git.path, "/", names[0]}, context.temp_allocator); os.exists(path) {
-			open_file(path)
-			if b := active_buffer(); b != nil && b.path == path do for l in 0 ..< len(b.lines) do if is_marker(line_string(b, l)) {
-				go_to(b, l, 0, 0)
-				break
-			}
-		}
+		open_change(first, false)
+		if len(names) == 1 && (first.x == 'D') != (first.y == 'D') do return // it said what to do
 		if len(names) == 1 do notify(fmt.tprintf("%s is in conflict. Edit it to what it should be, then stage it and %s.", names[0], next), stay = true)
-		else do notify(fmt.tprintf("%d files are in conflict: %s. Edit them to what they should be, then stage them and %s.", len(names), strings.join(names[:], ", ", context.temp_allocator), next), stay = true)
+		else do notify(fmt.tprintf("%d files are in conflict: %s. Edit or delete them, then stage them and %s.", len(names), strings.join(names[:], ", ", context.temp_allocator), next), stay = true)
 		return
 	}
 	if msg == "" && join == .No {

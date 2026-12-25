@@ -12,7 +12,7 @@ wait
 expect-item Button Resolve Conflict
 expect-item Button Branch main, merging
 expect-menu Sync off
-expect-said Both sides changed the same lines\nResolve the files marked with C and stage them to go on.
+expect-said Both sides changed the same files\nResolve those marked with C and stage them to go on.
 key esc
 wait
 # commit shows where, and says what to do
@@ -20,6 +20,13 @@ commit
 wait
 expect-tab app.ts
 expect-state changes=1 ahead=2 hits=0 notice=src/app.ts is in conflict. Edit it to what it should be, then stage it and finish the merge.
+# so does its row
+open README.md
+wait
+changes src/app.ts
+wait
+expect-tab app.ts
+expect-line 8 162 162+0 <<<<<<< HEAD
 # staging it with the markers of git still in it asks first
 stage src/app.ts
 wait
@@ -103,3 +110,57 @@ access-press Abort
 wait
 expect-item Button Branch main
 expect-file b.txt ours\n
+
+# one side deleted what the other changed: said from where the user stands, also in a rebase, which git sees the other way round
+sh git fetch -q; git reset -q --hard origin/main; cd ../other; git pull -q; git rm -q b.txt; echo theirs again > a.txt; git commit -qam "Delete b"; git push -q
+sh echo mine again > b.txt; git rm -q a.txt; git commit -qam "Delete a"
+wait
+sync
+wait
+expect-said Both sides changed the same files\nResolve those marked with C and stage them to go on.
+changes a.txt
+wait
+expect-said You deleted a.txt and the other side changed it.\nStage it to keep it, or delete it and stage that.
+changes b.txt
+wait
+expect-said The other side deleted b.txt and you changed it.\nStage it to keep it, or delete it and stage that.
+stage b.txt
+wait
+sh rm a.txt
+stage a.txt
+wait
+expect-item Button Continue Rebase
+commit
+wait
+expect-state changes=0 ahead=1 hits=0 notice=
+sh test "$(cat b.txt)" = "mine again" -a ! -e a.txt
+
+# and in a merge
+sh cd ../other; echo theirs > c.txt; echo x > d.txt; git add -A; git commit -qm "Add c"; git push -q
+wait
+sync
+wait
+sync
+wait
+sh cd ../other; git pull -q; git rm -q c.txt; git commit -qm "Delete c"; git push -q; cd ../work; git config pull.rebase false; echo mine > c.txt; git commit -qam "Change c"
+wait
+sync
+wait
+commit
+wait
+expect-tab c.txt
+expect-said The other side deleted c.txt and you changed it.\nStage it to keep it, or delete it and stage that.
+sh git merge --abort; git reset -q --hard origin/main; git config pull.rebase true
+wait
+
+# a rebase needs a clean tree, git's words for that are not shown
+sh cd ../other; echo more > d.txt; git commit -qam "More d"; git push -q
+sh echo changed > src/app.ts
+wait
+sync
+wait
+expect-said Sync Changes failed\nA pull that rebases needs all changes to be committed. Commit or discard them first.
+# trying again and failing the same way is said again
+sync
+wait
+expect-said Sync Changes failed\nA pull that rebases needs all changes to be committed. Commit or discard them first.

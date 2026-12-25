@@ -608,6 +608,7 @@ repos_pump :: proc() {
 git_reason :: proc(said: string) -> string {
 	KNOWN :: [][2]string{
 		{"would be overwritten", "It would overwrite files that you changed. Commit or discard those changes first."},
+		{"cannot pull with rebase", "A pull that rebases needs all changes to be committed. Commit or discard them first."},
 		{"[rejected]", "There are new commits on the other side. Sync again to get them first."},
 		{"Could not resolve host", "The server was not found. Check the internet connection."},
 		{"Connection refused", "The server did not answer. Check the internet connection."},
@@ -861,7 +862,7 @@ job_finished :: proc(j: ^Job) {
 		if j.ok && j.what != "Fetch" && app.notice_until == {} do app.notice_until = time.tick_now()
 		if !j.ok && !(j.what == "Fetch" && len(j.ops[0]) == 3) { // the one nobody asked for is quiet
 			where_ := app.multi ? fmt.tprintf(" in %s", r != nil ? r.name : base_name(j.repo)) : ""
-			if strings.contains(j.message, "CONFLICT") do notify(fmt.tprintf("Both sides changed the same lines%s\nResolve the files marked with C and stage them to go on.", where_), stay = true)
+			if strings.contains(j.message, "CONFLICT") do notify(fmt.tprintf("Both sides changed the same files%s\nResolve those marked with C and stage them to go on.", where_), stay = true)
 			else if why := git_reason(j.message); why != "" do notify(fmt.tprintf("%s failed%s\n%s", j.what, where_, why), bad = true, more = j.message)
 			else do notify(fmt.tprintf("%s failed%s\n%s", j.what, where_, j.message), bad = true)
 		}

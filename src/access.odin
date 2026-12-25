@@ -579,9 +579,11 @@ access_tick :: proc() {
 		if it.role != .Label && !(it.role == .Row && it.row < 0 && it.on) do continue
 		append(&access.spare, it.id)
 		if it.quiet do continue
-		for old in access.labels do if old == it.id do continue outer
+		again := app.notice_new && it.label == app.notice[:app.notice_shown]
+		if !again do for old in access.labels do if old == it.id do continue outer
 		access_say(it.label)
 	}
+	app.notice_new = false
 	access.labels, access.spare = access.spare, access.labels
 }
 

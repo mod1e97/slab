@@ -19,7 +19,7 @@ import "core:time"
 import CF "core:sys/darwin/CoreFoundation"
 import FS "core:sys/darwin/FSEvents"
 
-Job_Kind :: enum {Status, Log, Op, Diff, Commit_Files, Files, Search, Blame, Branches}
+Job_Kind :: enum {Replace, Status, Log, Op, Diff, Commit_Files, Files, Search, Blame, Branches}
 
 Change :: struct {
 	path, old: string, // relative to the repository
@@ -62,7 +62,8 @@ Job :: struct {
 	hits:      []File_Hits,
 	hit_count: int,
 	sides:     [2][]u8,
-	args:      [2]string,
+	args:      [2]string, // for Diff; for Replace what is searched and what replaces it
+	changed, failed: int, // files, for Replace. text is one that failed and message says why, n counts matches
 }
 
 jobs: struct {
@@ -72,6 +73,7 @@ jobs: struct {
 	path_mutex: sync.Mutex,
 	login_path: string,
 	search_gen: int, // atomic, older searches stop
+	writing: bool,   // atomic, a Replace is changing files: not the moment to quit
 }
 
 job_make :: proc(kind: Job_Kind, repo: string) -> ^Job {
@@ -161,6 +163,9 @@ op_env :: proc() -> []string {
 
 job_run :: proc(j: ^Job) {
 	switch j.kind {
+	case .Replace:
+		replace_closed(j)
+		sync.atomic_store(&jobs.writing, false)
 	case .Status:
 		out: string
 		out, j.ok = git(j.repo, "status", "--porcelain=v1", "-b", "-z", "-uall", "--ignored=matching")
@@ -607,98 +612,132 @@ can_replace :: proc() -> bool { // only what the list shows, so never while it i
 }
 
 // Replaces one hit, one file, or everything found. Files are matched again as they are now, the results may be old.
-// Open files change through their buffer. One hit or one file opens a tab, so it can be undone.
+// Open files change through their buffer, the others in a job. One hit or one file opens a tab, so it can be undone.
 replace_in_files :: proc(only: ^File_Hits = nil, hit: ^Hit = nil) {
 	if !can_replace() || git_busy() do return
-	j := app.results
-	needle := j.match_case ? j.text : strings.to_lower(j.text, context.temp_allocator)
-	with := string(app.search_with.text[:])
+	from := app.results
+	j := job_make(.Replace, from.repo)
+	a := virtual.arena_allocator(&j.arena)
+	j.match_case = from.match_case
+	needle := j.match_case ? strings.clone(from.text, a) : strings.to_lower(from.text, a)
+	with := strings.clone(string(app.search_with.text[:]), a)
+	j.args = {needle, with}
+	if len(from.names) > 0 do j.names = repo_names(a)
 	paths := make([dynamic]string, context.temp_allocator)
 	if only != nil do append(&paths, only.path)
-	else if j.hit_count >= MAX_HITS do append(&paths, ..j.files[:]) // the search stopped early, so look everywhere
-	else do for f in j.hits do append(&paths, f.path)
+	else if from.hit_count >= MAX_HITS do append(&paths, ..from.files[:]) // the search stopped early, so look everywhere
+	else do for f in from.hits do append(&paths, f.path)
 
 	sb: strings.Builder
 	strings.builder_init(&sb)
 	defer strings.builder_destroy(&sb)
-	files, count, failed := 0, 0, 0
-	failed_name, failed_why, why: string
 	for rel in paths {
 		path := strings.concatenate({j.repo, "/", rel}, context.temp_allocator)
 		strings.builder_reset(&sb)
 		b: ^Buffer
 		if only != nil {
 			b = open_file(path)
-			if b == nil do return
+			if b == nil {
+				job_free(j)
+				return
+			}
 		} else do for t in app.tabs do if t.buf != nil && t.buf.path == path do b = t.buf
-		n, ok := 0, false
-		if b != nil {
-			buffer_reload(b)
-			if b.binary do continue
-			why = "it changed on disk"
-			if !b.conflict {
-				first, end: int
-				if hit != nil {
-					if hit.line < len(b.lines) {
-						first = b.lines[hit.line] + hit.col
-						end = first + len(needle)
-						if end <= len(b.text) && find_next(b.text[:end], needle, first, j.match_case) == first do n = 1
-					}
-					strings.write_string(&sb, with)
-				} else do first, end, n = replace_matches(&sb, b.text[:], needle, with, j.match_case)
-				if n == 0 do continue
-				s := strings.to_string(sb)
-				moved :: proc(p, first, end, size: int) -> int {
-					return p <= first ? p : p >= end ? p + size - (end - first) : min(p, first + size)
-				}
-				c, a := moved(b.cursor, first, end, len(s)), moved(b.anchor, first, end, len(s))
-				b.group += 1
-				edit(b, first, end, s)
-				b.group += 1
-				if only == nil {
-					b.cursor, b.anchor = snap(b, c), snap(b, a)
-					b.reveal = false
-				}
-				buffer_save(b)
-				ok = !b.dirty
-				if !ok do why = b.save_error != nil ? error_text(b.save_error) : "it changed on disk"
-			}
-		} else {
-			cpath := strings.clone_to_cstring(path, context.temp_allocator)
-			st: posix.stat_t
-			if posix.lstat(cpath, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_size >= MAX_SEARCH_SIZE do continue
-			raw, err := os.read_entire_file(path, context.allocator)
-			defer delete(raw)
-			if err == nil {
-				if is_binary(raw) do continue
-				// raw bytes, so line endings stay as they are
-				first := find_next(raw, needle, 0, j.match_case)
-				if first < 0 do continue
-				strings.write_bytes(&sb, raw[:first])
-				end: int
-				_, end, n = replace_matches(&sb, raw, needle, with, j.match_case)
-				strings.write_bytes(&sb, raw[end:])
-				err = os.write_entire_file(path, sb.buf[:])
-				ok = err == nil
-			}
-			why = error_text(err)
+		if b == nil {
+			append(&j.files, strings.clone(rel, a))
+			continue
 		}
-		if ok {
-			files += 1
-			count += n
+		buffer_reload(b)
+		if b.binary do continue
+		n := 0
+		if !b.conflict {
+			first, end: int
+			if hit != nil {
+				if hit.line < len(b.lines) {
+					first = b.lines[hit.line] + hit.col
+					end = first + len(needle)
+					if end <= len(b.text) && find_next(b.text[:end], needle, first, j.match_case) == first do n = 1
+				}
+				strings.write_string(&sb, with)
+			} else do first, end, n = replace_matches(&sb, b.text[:], needle, with, j.match_case)
+			if n == 0 do continue
+			s := strings.to_string(sb)
+			moved :: proc(p, first, end, size: int) -> int {
+				return p <= first ? p : p >= end ? p + size - (end - first) : min(p, first + size)
+			}
+			cursor, anchor := moved(b.cursor, first, end, len(s)), moved(b.anchor, first, end, len(s))
+			b.group += 1
+			edit(b, first, end, s)
+			b.group += 1
+			if only == nil {
+				b.cursor, b.anchor = snap(b, cursor), snap(b, anchor)
+				b.reveal = false
+			}
+			buffer_save(b)
+		}
+		if b.conflict || b.dirty {
+			j.failed += 1
+			j.text, j.message = strings.clone(rel, a), strings.clone(b.save_error != nil ? error_text(b.save_error) : "it changed on disk", a)
 		} else {
-			failed += 1
-			failed_name, failed_why = rel, why
+			j.changed += 1
+			j.n += n
 		}
 	}
+	if len(j.files) == 0 {
+		replace_done(j)
+		return
+	}
+	delete(app.op_running)
+	app.op_running = strings.clone("Replace")
+	sync.atomic_store(&jobs.writing, true)
+	job_start(j)
+}
+
+replace_closed :: proc(j: ^Job) { // the files that are not open, on a thread
+	sb: strings.Builder
+	strings.builder_init(&sb, runtime.heap_allocator())
+	defer strings.builder_destroy(&sb)
+	needle, with := j.args[0], j.args[1]
+	for rel in j.files {
+		path := strings.concatenate({j.repo, "/", rel})
+		strings.builder_reset(&sb)
+		n := 0
+		cpath := strings.clone_to_cstring(path, context.temp_allocator)
+		st: posix.stat_t
+		if posix.lstat(cpath, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_size >= MAX_SEARCH_SIZE do continue
+		raw, err := os.read_entire_file(path, runtime.heap_allocator())
+		defer delete(raw, runtime.heap_allocator())
+		if err == nil {
+			if is_binary(raw) do continue
+			// raw bytes, so line endings stay as they are
+			first := find_next(raw, needle, 0, j.match_case)
+			if first < 0 do continue
+			strings.write_bytes(&sb, raw[:first])
+			end: int
+			_, end, n = replace_matches(&sb, raw, needle, with, j.match_case)
+			strings.write_bytes(&sb, raw[end:])
+			err = os.write_entire_file(path, sb.buf[:])
+		}
+		if err != nil {
+			j.failed += 1
+			j.text, j.message = rel, strings.clone(error_text(err))
+			continue
+		}
+		j.changed += 1
+		j.n += n
+	}
+}
+
+replace_done :: proc(j: ^Job) {
+	count, files, failed := j.n, j.changed, j.failed
 	msg := count == 0 ? "Nothing replaced" : fmt.tprintf("Replaced %d match%s in %d file%s", count, count == 1 ? "" : "es", files, files == 1 ? "" : "s")
-	if failed == 1 do msg = fmt.tprintf("%s. Could not change %s: %s", msg, failed_name, failed_why)
-	if failed > 1 do msg = fmt.tprintf("%s. Could not change %d files, such as %s: %s", msg, failed, failed_name, failed_why)
+	if failed == 1 do msg = fmt.tprintf("%s. Could not change %s: %s", msg, j.text, j.message)
+	if failed > 1 do msg = fmt.tprintf("%s. Could not change %d files, such as %s: %s", msg, failed, j.text, j.message)
 	if count == 0 && failed == 0 do msg = "The files have changed, searching again"
 	notify(msg, bad = failed > 0)
 	app.disk_files = true
 	refresh_git(len(j.names) > 0 ? nil : repo_of(j.repo), log = false)
-	start_search(j)
+	if app.results != nil do start_search(app.results)
+	job_free(j)
 }
 
 load_diff :: proc(d: ^Diff) {
@@ -715,6 +754,10 @@ job_finished :: proc(j: ^Job) {
 	win.redraw = true
 	r := repo_find(j.repo)
 	switch j.kind {
+	case .Replace:
+		delete(app.op_running)
+		app.op_running = ""
+		replace_done(j)
 	case .Status:
 		if r == nil { // from a folder that was closed
 			job_free(j)
@@ -1106,7 +1149,7 @@ session_save :: proc() {
 	sb := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&sb, "root %s\nwidth %d\nzoom %f\nhidden %v\nview %d\ngit_split %f\ndiff_split %f\n", app.root, int(app.side_w), app.zoom*15, app.side_hidden, int(app.view), app.git_split, app.diff_split)
 	for t, i in app.tabs do if t.buf != nil && t.buf.path != "" {
-		fmt.sbprintf(&sb, "tab %d %d %d %s\n", i == app.active ? 1 : 0, t.buf.cursor, int(t.buf.scroll.y), t.buf.path)
+		fmt.sbprintf(&sb, "tab %d %d %d %s\n", i == app.active ? 1 : 0, t.buf.cursor, int(max(t.buf.scroll.y, 0)), t.buf.path)
 	}
 	for path in app.expanded do fmt.sbprintf(&sb, "open %s\n", path)
 	if app.multi do for r in app.repos do if r.folded do fmt.sbprintf(&sb, "fold %s\n", r.path)

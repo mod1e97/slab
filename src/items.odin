@@ -16,6 +16,7 @@ Item :: struct {
 	role:       Role,
 	label, tip: string,
 	on, off:    bool,
+	quiet:      bool,    // a label that is not read out when it appears
 	menu:       bool,    // has one on the right button
 	fold:       Fold,
 	level:      int,

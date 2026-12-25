@@ -4,16 +4,18 @@ expect-access AXRow src, modified +press +menu +fold
 expect-access AXButton Branch main +press
 expect-access AXRadioButton Files on +press
 access-open src, modified
-expect-access AXRow src, modified open +press +menu +fold
+expect-access AXRow src, modified selected open +press +menu +fold
 expect-access AXRow new.ts, untracked +press +menu
 access-close src, modified
-expect-access AXRow src, modified +press +menu +fold
+expect-access AXRow src, modified selected +press +menu +fold
 
 # the text: lines, positions in UTF-16, the selection
 sh printf 'one 🙂 é\ntwo\n' > t.txt
 open t.txt
 wait
 expect-said AXFocusedUIElementChanged
+expect-access AXTabGroup Open Files
+expect-access AXTabGroup Sidebar
 expect-access AXRadioButton t.txt on +press +menu
 expect-access AXTextArea t.txt 13 +select
 expect-line 0 0 0+0 one 🙂 é

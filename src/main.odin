@@ -88,6 +88,7 @@ wake_main :: proc() {
 
 // Builds the quads for the current state. Mouse edges are consumed by the first build.
 frame_build :: proc() {
+	if input.pressed do app.leave = false
 	for attempt in 0 ..< 2 {
 		gfx_begin()
 		win.cursor = .Arrow
@@ -188,7 +189,10 @@ handle_event :: proc(ev: ^NS.Event) {
 }
 
 popup_menu :: proc(items: []string) -> int { // index or -1
-	if win.headless do return -1
+	if win.headless {
+		append(&test_access, strings.concatenate({"menu ", strings.join(items, ", ", context.temp_allocator)}))
+		return -1
+	}
 	menu := NS.Menu.alloc()->init()
 	defer menu->release()
 	menu->setAutoenablesItems(false)
@@ -264,6 +268,12 @@ move_to_trash :: proc(path: string) -> bool {
 id :: NS.id
 SEL :: ObjC.SEL
 
+theme_follow :: proc() { // as the system has it now
+	dark := strings.contains(win.window->effectiveAppearance()->name()->odinString(), "Dark")
+	theme_set(dark, bool(NS.Workspace.sharedWorkspace()->accessibilityDisplayShouldIncreaseContrast()))
+	win.redraw = true
+}
+
 make_view_class :: proc() -> ObjC.Class {
 	cls := ObjC.objc_allocateClassPair(ObjC.objc_getClass("NSView"), "SlabView", 0)
 	add :: proc(cls: ObjC.Class, name: cstring, imp: rawptr, types: cstring) {
@@ -296,10 +306,12 @@ make_view_class :: proc() -> ObjC.Class {
 	add(cls, "viewDidChangeEffectiveAppearance", rawptr(proc "c" (self: id, cmd: SEL) {
 		context = win.ctx
 		if win.view == nil do return
-		dark := strings.contains(win.window->effectiveAppearance()->name()->odinString(), "Dark")
-		theme_set(dark, bool(NS.Workspace.sharedWorkspace()->accessibilityDisplayShouldIncreaseContrast()))
-		win.redraw = true
+		theme_follow()
 	}), "v@:")
+	add(cls, "displayOptionsChanged:", rawptr(proc "c" (self: id, cmd: SEL, note: id) {
+		context = win.ctx
+		if win.view != nil do theme_follow()
+	}), "v@:@")
 	menu_key :: proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) {
 		context = win.ctx
 		handle_key(menu_keys[item->tag()])
@@ -590,7 +602,7 @@ main :: proc() {
 		win.window->setContentView(view)
 		win.window->setDelegate((^NS.WindowDelegate)(view))
 		win.app->setDelegate((^NS.ApplicationDelegate)(view))
-		NS.Workspace.sharedWorkspace()->notificationCenter()->addObserver(id(view), intrinsics.objc_find_selector("viewDidChangeEffectiveAppearance"), NS.WorkspaceAccessibilityDisplayOptionsDidChangeNotification, nil)
+		NS.Workspace.sharedWorkspace()->notificationCenter()->addObserver(id(view), intrinsics.objc_find_selector("displayOptionsChanged:"), NS.WorkspaceAccessibilityDisplayOptionsDidChangeNotification, nil)
 		win.view = view
 
 		fit_window()

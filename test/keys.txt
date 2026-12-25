@@ -19,6 +19,29 @@ expect-tab tsconfig.json
 expect-focus Row tsconfig.json
 key enter
 expect-focus Text tsconfig.json
+
+# a command closes the palette
+key cmd+p
+key cmd+f
+wait
+expect-focus Field Find
+key esc
+
+# in the text Tab indents; after esc it leaves the text; the menu of a tab can be opened
+key tab
+expect-focus Text tsconfig.json
+key cmd+z
+key esc
+key tab
+expect-focus Tab Files
+key esc
+key esc
+key shift+tab
+expect-focus Tab tsconfig.json, not saved yet
+key ctrl+enter
+wait
+expect-said menu Close, Close Others, Close All, , Reveal in Finder
+key esc
 key esc
 
 # Tab goes through everything around the text and comes back to it

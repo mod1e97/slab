@@ -34,7 +34,7 @@ for name, strong in (("DARK", 0), ("LIGHT", 0), ("DARK", 1), ("LIGHT", 1)):
         ("bright", [one["bright"]], rows + [one[k] for k in ("editor", "field", "selection", "match", "button", "button_hot", "button_down", "raised")], 4.5),
         ("faint", [one["faint"]], rows + [one["editor"], one["field"], one["line"]], 4.5),
         ("outline", [one["outline"]], [one["panel"], one["field"]], 3),
-        ("accent", [one["accent"]], rows + [one["editor"]], 3),
+        ("accent", [one["accent"]], rows + [one["editor"]], 4.5),
         ("hue", hues, rows + [one["editor"]], 4.5),
         ("text", [one["text"]], [one["match"]], 4.5),
         ("token", tokens, [one["editor"], one["line"]], 4.5),

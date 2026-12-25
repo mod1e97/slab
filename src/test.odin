@@ -315,7 +315,7 @@ test_access_tree :: proc(list: ^NS.Array, sb: ^strings.Builder, depth: int) {
 			if intrinsics.objc_send(bool, obj, "isAccessibilitySelectorAllowed:", ObjC.sel_registerName(a[0])) do fmt.sbprintf(sb, " +%s", a[1])
 		}
 		strings.write_string(sb, "\n")
-		if role == "AXRow" || role == "AXOutline" do test_access_tree(intrinsics.objc_send(^NS.Array, obj, "accessibilityChildren"), sb, depth + 1)
+		if role == "AXRow" || role == "AXOutline" || role == "AXTabGroup" do test_access_tree(intrinsics.objc_send(^NS.Array, obj, "accessibilityChildren"), sb, depth + 1)
 	}
 }
 

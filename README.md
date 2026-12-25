@@ -39,10 +39,11 @@ Needs macOS 14 or later (only tried on Apple silicon), [Odin](https://odin-lang.
 | ⌘W, ⇧⌘T, ⌘1–9 | close tab, reopen, switch |
 | ⌘B, ⌘+, ⌘−, ⌘0 | sidebar, zoom in, out, actual size (the whole window) |
 | ⌘↩ | commit (in the message box; commits everything if nothing is staged) |
-| ⇥, ⇧⇥, esc | from a list, a field or a button to the next one; back to the text |
+| ⇥, ⇧⇥, esc | from a list, a field or a button to the next one; back to the text (there, esc and then ⇥ leaves it) |
+| ⌃↩ | the menu of a row or a tab |
 | ↑ ↓ ← →, space, ↩ | in the lists of the sidebar: move, fold, look at a file, open it |
 
-Every command is also in the menu bar. The ones there without a key are Rename, Move to Trash, Match Case and all of Git.
+Every command is also in the menu bar.
 
 The text of either side of a diff can be selected and copied; ↩ opens the file.
 
@@ -67,7 +68,7 @@ The branch in the status bar switches branches. Type a name that does not exist 
 Files save themselves a second after the last edit. If a file also changed on disk, slab does not overwrite it.
 
 In the search panel, the button on a file or a match replaces just that and opens the file, so ⌘Z undoes it.
-Replace All changes files that are not open directly on disk; undo those with git.
+Replace All changes files that are not open directly on disk, in the background; undo those with git.
 
 ## Code
 

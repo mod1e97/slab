@@ -11,13 +11,15 @@ import CG "core:sys/darwin/CoreGraphics"
 import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
 
-SIDE_LIST :: 1 // ids of the objects that are not an item: the rows are inside of them
+SIDE_LIST :: 1 // ids of the objects that are not an item: the rows and the tabs are inside of them
 PAL_LIST :: 2
+FILE_TABS :: 3
+VIEW_TABS :: 4
 
 access: struct {
 	on:      bool,
 	objects: [dynamic]struct {obj: id, item: u64},
-	classes: struct {item, text, list: ObjC.Class},
+	classes: struct {item, text, list, tabs: ObjC.Class},
 	press:   u64, // asked for, done by the loop
 	menu:    bool,
 	// what was told last
@@ -31,7 +33,7 @@ access: struct {
 access_object :: proc(item: u64, role: Role = .Button) -> id {
 	for o in access.objects do if o.item == item do return o.obj
 	if access.classes.item == nil do access_classes()
-	class := item <= PAL_LIST ? access.classes.list : role == .Text || role == .Field ? access.classes.text : access.classes.item
+	class := item <= PAL_LIST ? access.classes.list : item <= VIEW_TABS ? access.classes.tabs : role == .Text || role == .Field ? access.classes.text : access.classes.item
 	obj := id(intrinsics.objc_send(^NS.Object, (^NS.Object)(ObjC.class_createInstance(class, 0)), "init"))
 	append(&access.objects, type_of(access.objects[0]){obj, item})
 	return obj
@@ -53,22 +55,25 @@ access_array :: proc(list: []id) -> ^NS.Array {
 	return len(list) == 0 ? NS.Array.array() : NS.Array.arrayWithObjects_count(raw_data(list), NS.UInteger(len(list)))
 }
 
-// What is directly inside the window (0), one of the lists, or a row.
+// What an item is inside of: 0 is the window, else one of the above or a row.
+access_up :: proc(it: Item) -> u64 {
+	#partial switch it.role {
+	case .Row: return it.row >= 0 ? SIDE_LIST : PAL_LIST
+	case .Tab: return it.menu ? FILE_TABS : VIEW_TABS
+	}
+	if it.row >= 0 do for other in items do if other.role == .Row && other.row == it.row do return other.id
+	return 0
+}
+
 access_children :: proc(parent: u64) -> ^NS.Array {
 	list := make([dynamic]id, context.temp_allocator)
-	side, pal: bool
+	seen: [VIEW_TABS + 1]bool
 	for it in items {
-		up: u64
-		if it.role == .Row do up = it.row >= 0 ? SIDE_LIST : PAL_LIST
-		else if it.row >= 0 do for other in items do if other.role == .Row && other.row == it.row do up = other.id
+		up := access_up(it)
 		if up == parent do append(&list, access_object(it.id, it.role))
-		if parent == 0 && up == SIDE_LIST && !side {
-			side = true
-			append(&list, access_object(SIDE_LIST))
-		}
-		if parent == 0 && up == PAL_LIST && !pal {
-			pal = true
-			append(&list, access_object(PAL_LIST))
+		if parent == 0 && up != 0 && up <= VIEW_TABS && !seen[up] {
+			seen[up] = true
+			append(&list, access_object(up))
 		}
 	}
 	return access_array(list[:])
@@ -77,9 +82,8 @@ access_children :: proc(parent: u64) -> ^NS.Array {
 access_parent :: proc(self: id) -> id {
 	it := access_item(self)
 	if it == nil do return id(win.view)
-	if it.role == .Row do return access_object(it.row >= 0 ? SIDE_LIST : PAL_LIST)
-	if it.row >= 0 do for other in items do if other.role == .Row && other.row == it.row do return access_object(other.id, .Row)
-	return id(win.view)
+	up := access_up(it^)
+	return up == 0 ? id(win.view) : access_object(up, .Row)
 }
 
 // AppKit counts UTF-16 units, the text is UTF-8
@@ -224,7 +228,7 @@ access_classes :: proc() {
 		add(cls, "isAccessibilitySelected", rawptr(proc "c" (self: id, cmd: SEL) -> bool {
 			context = win.ctx
 			it := access_item(self)
-			return it != nil && it.on
+			return it != nil && (it.role == .Row && it.row >= 0 ? it.row == app.row[app.view] : it.on)
 		}), "c@:")
 		add(cls, "isAccessibilityDisclosed", rawptr(proc "c" (self: id, cmd: SEL) -> bool {
 			context = win.ctx
@@ -274,6 +278,38 @@ access_classes :: proc() {
 		access.classes.item = cls
 	}
 
+	children :: proc "c" (self: id, cmd: SEL) -> ^NS.Array {
+		context = win.ctx
+		access_item(self)
+		for o in access.objects do if o.obj == self do return access_children(o.item)
+		return nil
+	}
+	around :: proc "c" (self: id, cmd: SEL) -> CG.Rect { // all that is in it
+		context = win.ctx
+		access_item(self)
+		r: Rect
+		for o in access.objects do if o.obj == self do for it in items do if !it.away && access_up(it) == o.item {
+			if r == {} do r = it.r
+			lo := [2]f32{min(r.x, it.r.x), min(r.y, it.r.y)}
+			r = {lo.x, lo.y, max(r.x + r.w, it.r.x + it.r.w) - lo.x, max(r.y + r.h, it.r.y + it.r.h) - lo.y}
+		}
+		return screen_rect(r)
+	}
+
+	{ // the open files, and the views of the sidebar
+		cls := base("SlabTabs")
+		add(cls, "accessibilityRole", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.String {return NS.AT("AXTabGroup")}), "@@:")
+		add(cls, "accessibilityLabel", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.String {
+			context = win.ctx
+			for o in access.objects do if o.obj == self && o.item == FILE_TABS do return NS.AT("Open Files")
+			return NS.AT("Sidebar")
+		}), "@@:")
+		for name in ([]cstring{"accessibilityChildren", "accessibilityTabs"}) do add(cls, name, rawptr(children), "@@:")
+		add(cls, "accessibilityFrame", rawptr(around), "{CGRect={CGPoint=dd}{CGSize=dd}}@:")
+		ObjC.objc_registerClassPair(cls)
+		access.classes.tabs = cls
+	}
+
 	{ // the lists
 		cls := base("SlabList")
 		add(cls, "accessibilityRole", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.String {return NS.AT("AXOutline")}), "@@:")
@@ -287,13 +323,7 @@ access_classes :: proc() {
 			}
 			return nil
 		}), "@@:")
-		rows :: proc "c" (self: id, cmd: SEL) -> ^NS.Array {
-			context = win.ctx
-			access_item(self)
-			for o in access.objects do if o.obj == self do return access_children(o.item)
-			return nil
-		}
-		for name in ([]cstring{"accessibilityChildren", "accessibilityRows"}) do add(cls, name, rawptr(rows), "@@:")
+		for name in ([]cstring{"accessibilityChildren", "accessibilityRows"}) do add(cls, name, rawptr(children), "@@:")
 		add(cls, "accessibilityVisibleRows", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.Array {
 			context = win.ctx
 			access_item(self)
@@ -313,17 +343,7 @@ access_classes :: proc() {
 			for it in items do if it.role == .Row && (it.row < 0 ? it.on : it.row == app.row[app.view]) do append(&list, access_object(it.id, .Row))
 			return access_array(list[:])
 		}), "@@:")
-		add(cls, "accessibilityFrame", rawptr(proc "c" (self: id, cmd: SEL) -> CG.Rect {
-			context = win.ctx
-			access_item(self)
-			r: Rect
-			for it in items do if it.role == .Row && !it.away {
-				if r == {} do r = it.r
-				lo := [2]f32{min(r.x, it.r.x), min(r.y, it.r.y)}
-				r = {lo.x, lo.y, max(r.x + r.w, it.r.x + it.r.w) - lo.x, max(r.y + r.h, it.r.y + it.r.h) - lo.y}
-			}
-			return screen_rect(r)
-		}), "{CGRect={CGPoint=dd}{CGSize=dd}}@:")
+		add(cls, "accessibilityFrame", rawptr(around), "{CGRect={CGPoint=dd}{CGSize=dd}}@:")
 		ObjC.objc_registerClassPair(cls)
 		access.classes.list = cls
 	}
@@ -479,7 +499,7 @@ access_tick :: proc() {
 	}
 	layout: u64
 	#reverse for o, i in access.objects {
-		found := o.item <= PAL_LIST
+		found := o.item <= VIEW_TABS
 		for it in items do if it.id == o.item do found = true
 		if found do continue
 		intrinsics.objc_send(nil, (^NS.Object)(o.obj), "release")
@@ -507,6 +527,7 @@ access_tick :: proc() {
 	outer: for it in items {
 		if it.role != .Label && !(it.role == .Row && it.row < 0 && it.on) do continue
 		append(&access.spare, it.id)
+		if it.quiet do continue
 		for old in access.labels do if old == it.id do continue outer
 		access_say(it.label)
 	}

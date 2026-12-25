@@ -88,6 +88,7 @@ app: struct {
 	all_loading:  bool,
 	search_all:   bool, // not just the current repository
 	op_running:   string,
+	leave:        bool, // the last key was esc in the text
 	git_scroll, log_scroll, search_scroll: f32,
 	git_list_h:   f32,
 	git_reveal:   bool, // scroll to the current repository in the list of changes
@@ -525,6 +526,7 @@ tree_menu :: proc(path: string) {
 
 // Saves everything. Returns false when the user wants to stay.
 app_shutdown :: proc() -> bool {
+	for sync.atomic_load(&jobs.writing) do time.sleep(time.Millisecond)
 	save_all()
 	for t in app.tabs do if b := t.buf; b != nil && b.dirty {
 		if !confirm(fmt.tprintf("“%s” is not saved", base_name(b.path)), b.conflict ? "It also changed on disk. Overwrite it with your version?" : "The file could not be written. Quit and lose the edits?", b.conflict ? "Overwrite" : "Quit") do return false
@@ -959,6 +961,8 @@ handle_key :: proc(k: Key) -> bool {
 	cmd, shift, ctrl, alt := .Cmd in k.mods, .Shift in k.mods, .Ctrl in k.mods, .Alt in k.mods
 	b := active_buffer()
 	app.by_key = true
+	leave := app.leave // esc and then Tab goes on from the text, where Tab alone indents
+	app.leave = k.code == KEY_ESCAPE && app.focus == .Editor
 
 	if k.code == KEY_ESCAPE {
 		if app.notice != "" do app.notice_until = time.tick_now()
@@ -1109,7 +1113,7 @@ handle_key :: proc(k: Key) -> bool {
 			return list_key(k)
 		}
 		if k.code == KEY_RETURN || k.code == KEY_ENTER || k.r == ' ' {
-			if at := focused_item(); at != nil do press_item(at^)
+			if at := focused_item(); at != nil do press_item(at^, right = ctrl && at.menu)
 			return true
 		}
 	case .Editor:
@@ -1137,7 +1141,7 @@ handle_key :: proc(k: Key) -> bool {
 			}
 		}
 	}
-	if k.code == KEY_TAB && app.focus != .Palette && (app.focus != .Editor || b == nil || b.binary) {
+	if k.code == KEY_TAB && app.focus != .Palette && (app.focus != .Editor || b == nil || b.binary || leave) {
 		if len(items) > 0 do focus_step(shift ? -1 : 1)
 		return true
 	}

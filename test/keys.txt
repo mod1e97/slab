@@ -113,3 +113,34 @@ open t/copied.txt
 key cmd+a
 key cmd+v
 expect one 2\nthree\n
+
+# the menu bar only offers what can be done
+key cmd+w
+expect-menu Reveal off
+view git
+expect-menu Commit on
+expect-menu Unstage_All off
+menu Stage_All
+wait
+expect-menu Unstage_All on
+menu Unstage_All
+wait
+expect-menu Unstage_All off
+view files
+expect-menu Replace_All off
+open t/d.txt
+expect-menu Reveal on
+key cmd+f
+type three
+wait
+menu Match_Case
+wait
+expect-item Toggle Match Case on
+menu Match_Case
+key esc
+menu Rename
+wait
+type e
+key enter
+wait
+expect-tab e.txt

@@ -33,20 +33,20 @@ DARK := Theme{
 	hover = {0x25, 0x27, 0x28, 255}, selected = {0x2e, 0x30, 0x32, 255}, line = {0x1b, 0x1e, 0x20, 255},
 	border = {0x34, 0x37, 0x38, 255}, outline = {0x68, 0x6c, 0x6e, 255}, guide = {0x26, 0x29, 0x2b, 255}, accent = {0x6f, 0xa3, 0xb8, 255},
 	thumb = {0x90, 0x90, 0x90, 110}, shade = {0, 0, 0, 110},
-	bright = {0xe6, 0xe8, 0xea, 255}, text = {0xc4, 0xc5, 0xc5, 255}, dim = {0x9c, 0xa0, 0xa0, 255}, faint = {0x8a, 0x8e, 0x90, 255}, off = {0x56, 0x5a, 0x5c, 255},
+	bright = {0xe6, 0xe8, 0xea, 255}, text = {0xc4, 0xc5, 0xc5, 255}, dim = {0xa6, 0xaa, 0xab, 255}, faint = {0x95, 0x99, 0x9b, 255}, off = {0x56, 0x5a, 0x5c, 255},
 	button = {0x21, 0x41, 0x51, 255}, button_hot = {0x2a, 0x52, 0x66, 255}, button_down = {0x1a, 0x34, 0x42, 255},
 	raised = {0x20, 0x22, 0x24, 255}, edge = {0x44, 0x49, 0x4b, 255},
-	selection = {0x27, 0x4a, 0x68, 255}, match = {0x5c, 0x46, 0x18, 255}, caret = {0xe6, 0xed, 0xf3, 255},
+	selection = {0x1d, 0x3f, 0x5c, 255}, match = {0x4a, 0x37, 0x10, 255}, caret = {0xe6, 0xed, 0xf3, 255},
 	added = {0x7f, 0xb7, 0x85, 255}, modified = {0xc2, 0xa0, 0x70, 255}, deleted = {0xe8, 0x7a, 0x66, 255},
-	diff = {{0x3a, 0x1c, 0x1c, 255}, {0x17, 0x30, 0x20, 255}}, diff_strong = {{0x6a, 0x28, 0x28, 255}, {0x20, 0x50, 0x31, 255}},
+	diff = {{0x3a, 0x1c, 0x1c, 255}, {0x17, 0x30, 0x20, 255}}, diff_strong = {{0x62, 0x22, 0x22, 255}, {0x19, 0x44, 0x29, 255}},
 	hue = {
 		.Blue = {0x56, 0xa3, 0xfb, 255}, .Purple = {0xb9, 0x8d, 0xe0, 255}, .Orange = {0xe0, 0x9a, 0x4f, 255}, .Green = {0x6c, 0xc0, 0x8b, 255},
 		.Pink = {0xe6, 0x7f, 0x9b, 255}, .Cyan = {0x5f, 0xc4, 0xcf, 255}, .Yellow = {0xd9, 0xc3, 0x4a, 255}, .Red = {0xe8, 0x82, 0x62, 255},
 	},
 	brackets = {{0xef, 0xcf, 0x34, 255}, {0xc8, 0x82, 0xc5, 255}, {0x56, 0xa3, 0xfb, 255}},
 	tokens = {
-		.Text = {0xe6, 0xed, 0xf3, 255}, .Keyword = {0xff, 0x7b, 0x72, 255}, .String = {0xa5, 0xd6, 0xff, 255}, .Number = {0x79, 0xc0, 0xff, 255},
-		.Comment = {0x9a, 0xa3, 0xad, 255}, .Function = {0xd2, 0xa8, 0xff, 255}, .Type = {0xff, 0xa6, 0x57, 255}, .Const = {0x79, 0xc0, 0xff, 255},
+		.Text = {0xe6, 0xed, 0xf3, 255}, .Keyword = {0xff, 0x82, 0x79, 255}, .String = {0xa5, 0xd6, 0xff, 255}, .Number = {0x79, 0xc0, 0xff, 255},
+		.Comment = {0x9f, 0xa8, 0xb2, 255}, .Function = {0xd2, 0xa8, 0xff, 255}, .Type = {0xff, 0xa6, 0x57, 255}, .Const = {0x79, 0xc0, 0xff, 255},
 		.Variable = {0xff, 0xa6, 0x57, 255}, .Tag = {0x7e, 0xe7, 0x87, 255}, .Punct = {0xc9, 0xd1, 0xd9, 255},
 	},
 }
@@ -58,7 +58,7 @@ LIGHT := Theme{
 	bright = {0x14, 0x16, 0x18, 255}, text = {0x33, 0x37, 0x39, 255}, dim = {0x4d, 0x52, 0x55, 255}, faint = {0x5b, 0x60, 0x64, 255}, off = {0xa9, 0xae, 0xb1, 255},
 	button = {0xbf, 0xd8, 0xe4, 255}, button_hot = {0xab, 0xcb, 0xdb, 255}, button_down = {0x96, 0xbc, 0xd0, 255},
 	raised = {0xfb, 0xfc, 0xfc, 255}, edge = {0xbd, 0xc2, 0xc5, 255},
-	selection = {0xb4, 0xd5, 0xf0, 255}, match = {0xf7, 0xdd, 0x94, 255}, caret = {0x14, 0x16, 0x18, 255},
+	selection = {0xc0, 0xdc, 0xf4, 255}, match = {0xf7, 0xdd, 0x94, 255}, caret = {0x14, 0x16, 0x18, 255},
 	added = {0x1c, 0x66, 0x33, 255}, modified = {0x7a, 0x4e, 0x0a, 255}, deleted = {0xa8, 0x2a, 0x1b, 255},
 	diff = {{0xff, 0xe9, 0xe7, 255}, {0xdf, 0xf6, 0xe4, 255}}, diff_strong = {{0xff, 0xc9, 0xc4, 255}, {0xa9, 0xe6, 0xb8, 255}},
 	hue = {
@@ -67,8 +67,8 @@ LIGHT := Theme{
 	},
 	brackets = {{0x80, 0x5e, 0x00, 255}, {0x96, 0x32, 0x92, 255}, {0x0b, 0x57, 0xb0, 255}},
 	tokens = {
-		.Text = {0x1f, 0x23, 0x28, 255}, .Keyword = {0xb8, 0x1c, 0x28, 255}, .String = {0x0a, 0x30, 0x69, 255}, .Number = {0x05, 0x50, 0xae, 255},
-		.Comment = {0x54, 0x5d, 0x68, 255}, .Function = {0x72, 0x45, 0xc8, 255}, .Type = {0x8c, 0x35, 0x00, 255}, .Const = {0x05, 0x50, 0xae, 255},
+		.Text = {0x1f, 0x23, 0x28, 255}, .Keyword = {0xb4, 0x1a, 0x26, 255}, .String = {0x0a, 0x30, 0x69, 255}, .Number = {0x05, 0x50, 0xae, 255},
+		.Comment = {0x54, 0x5d, 0x68, 255}, .Function = {0x68, 0x3b, 0xbe, 255}, .Type = {0x8c, 0x35, 0x00, 255}, .Const = {0x05, 0x50, 0xae, 255},
 		.Variable = {0x8c, 0x35, 0x00, 255}, .Tag = {0x11, 0x5c, 0x28, 255}, .Punct = {0x1f, 0x23, 0x28, 255},
 	},
 }
@@ -90,7 +90,7 @@ theme_set :: proc(dark, contrast: bool) {
 	for c in ([]^Color{&t.text, &t.dim, &t.faint, &t.outline, &t.accent, &t.added, &t.modified, &t.deleted}) do more(c, t.bright, MORE)
 	for &c in t.hue do more(&c, t.bright)
 	for &c in t.brackets do more(&c, t.bright)
-	for &c in t.tokens do more(&c, t.bright)
+	for &c in t.tokens do more(&c, t.bright, 0.5)
 	t.border, t.edge, t.guide, t.thumb, t.off = t.outline, t.outline, theme.edge, t.dim, theme.outline
 	strong = t
 	theme = &strong
@@ -106,6 +106,8 @@ TAB_H :: 35
 STATUS_H :: 24
 ROW_H :: 22
 
+margin: f32 // how far out of view the lists still go. VoiceOver walks from row to row, and the next one must be there
+
 hot :: proc(r: Rect) -> bool {return inside(intersect(r, gfx.clip), input.mouse)}
 
 clicked :: proc(r: Rect) -> bool {return input.pressed && app.drag == nil && hot(r)}
@@ -113,6 +115,7 @@ clicked :: proc(r: Rect) -> bool {return input.pressed && app.drag == nil && hot
 ui :: proc() {
 	focus := app.focus
 	items_clear()
+	margin = access.on ? 50*ROW_H : 0
 	follow_tab()
 	if !input.down do app.drag = nil
 	w, h := gfx.size.x, gfx.size.y
@@ -1196,9 +1199,9 @@ tree_ui :: proc(r: Rect) {
 	reveal_row(list, &app.tree_scroll, 0, app.rows)
 	content := f32(len(app.tree))*ROW_H + 40
 	scroll_y(list, &app.tree_scroll, content)
-	first := max(int(app.tree_scroll/ROW_H), 0)
+	first := max(int((app.tree_scroll - margin)/ROW_H), 0)
 	toggle, target := "", app.root
-	for i in first ..< min(first + int(list.h/ROW_H) + 2, len(app.tree)) {
+	for i in first ..< min(int((app.tree_scroll + list.h + margin)/ROW_H) + 2, len(app.tree)) {
 		row := app.tree[i]
 		rr := Rect{list.x, list.y + f32(i)*ROW_H - app.tree_scroll, list.w, ROW_H}
 		mark := mark_of(row.path)
@@ -1324,8 +1327,8 @@ search_ui :: proc(r: Rect) {
 	for &f in app.results.hits {
 		i += 1
 		rr := Rect{list.x, list.y + f32(i)*ROW_H - app.search_scroll, list.w, ROW_H}
-		if rr.y > list.y + list.h do break
-		if rr.y + ROW_H > list.y {
+		if rr.y > list.y + list.h + margin do break
+		if rr.y + ROW_H > list.y - margin {
 			item_row = i
 			add_item(rr, fmt.tprintf("%s, %d result%s", f.path, len(f.hits), len(f.hits) == 1 ? "" : "s"), .Row).fold = f.closed ? .Closed : .Open
 			on := row_hot(rr)
@@ -1344,15 +1347,15 @@ search_ui :: proc(r: Rect) {
 			if row_clicked(rr) do f.closed = !f.closed
 		}
 		if f.closed do continue
-		if rr.y + f32(len(f.hits) + 1)*ROW_H < list.y { // skip files above the view
+		if rr.y + f32(len(f.hits) + 1)*ROW_H < list.y - margin { // skip files above the view
 			i += len(f.hits)
 			continue
 		}
 		for &h in f.hits {
 			i += 1
 			rr = {list.x, list.y + f32(i)*ROW_H - app.search_scroll, list.w, ROW_H}
-			if rr.y + ROW_H < list.y do continue
-			if rr.y > list.y + list.h do break
+			if rr.y + ROW_H < list.y - margin do continue
+			if rr.y > list.y + list.h + margin do break
 			item_row = i
 			add_item(rr, fmt.tprintf("Line %d: %s", h.line + 1, h.text), .Row).level = 1
 			on := row_hot(rr)
@@ -1539,7 +1542,7 @@ git_ui :: proc(r: Rect) {
 					in_index := c.x != ' ' && c.x != '?' && !is_conflict(c)
 					if group == 0 ? !in_index : c.y == ' ' && !is_conflict(c) do continue
 					rr := next_row(list)
-					if rr.y + ROW_H < list.y || rr.y > list.y + list.h do continue
+					if rr.y + ROW_H < list.y - margin || rr.y > list.y + list.h + margin do continue
 					mark := group == 0 ? c.x : status_letter(c)
 					color := mark_color(mark, theme.text)
 					path := strings.trim_suffix(c.path, "/") // a repository in this one that is not ignored
@@ -1628,8 +1631,8 @@ graph_ui :: proc(r: Rect) {
 		y += f32(1 + files)*ROW_H
 		item_row = i
 		i += 1 + files
-		if y < r.y do continue
-		if rr.y > r.y + r.h do break
+		if y < r.y - margin do continue
+		if rr.y > r.y + r.h + margin do break
 		add_item(rr, c.subject, .Row, tip = fmt.tprintf("%s   %s, %s", short_hash(c.hash), c.author, c.when_)).fold = c.open ? .Open : .Closed
 		if row_hot(rr) do fill(rr, theme.hover)
 		mid := rr.y + ROW_H*0.5
@@ -1742,7 +1745,7 @@ palette_ui :: proc() {
 		pick := -1
 		for item, i in app.pal_items {
 			rr := Rect{list.x + 6, list.y + f32(i)*PAL_ROW - app.pal_scroll, list.w - 12, PAL_ROW}
-			if rr.y + PAL_ROW < list.y || rr.y > list.y + list.h do continue
+			if rr.y + PAL_ROW < list.y - margin || rr.y > list.y + list.h + margin do continue
 			right := rr.x + rr.w - 10
 			on := i == app.pal_sel
 			if on do fill(rr, theme.button, 4)
@@ -1767,9 +1770,11 @@ palette_ui :: proc() {
 				end := marked_text(FONT_UI, label, at[:], rr.x + 12, rr, theme.bright, right)
 				text(FONT_SMALL, more, end + 10, rr.y, rr.h, side, right)
 			}
+			item_row = -2 - i
 			add_item(rr, more == "" ? label : fmt.tprintf("%s, %s", label, more), .Row, on = on)
 			if clicked(rr) do pick = i
 		}
+		item_row = -1
 		scrollbar(list, &app.pal_scroll, content)
 		gfx.clip = old
 		if pick >= 0 {

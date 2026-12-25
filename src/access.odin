@@ -146,7 +146,7 @@ access_classes :: proc() {
 			case "accessibilityPerformPress", "setAccessibilityFocused:": return it.role != .Label
 			case "accessibilityPerformShowMenu": return it.menu
 			case "isAccessibilityDisclosed", "setAccessibilityDisclosed:": return it.fold != .None
-			case "accessibilityDisclosureLevel", "isAccessibilitySelected", "accessibilityChildren": return it.role == .Row
+			case "accessibilityDisclosureLevel", "accessibilityIndex", "isAccessibilitySelected", "accessibilityChildren": return it.role == .Row
 			case "accessibilityValue": return it.role == .Toggle || it.role == .Tab || it.role == .Label
 			}
 			return true
@@ -243,6 +243,11 @@ access_classes :: proc() {
 			it := access_item(self)
 			return it == nil ? 0 : it.level
 		}), "q@:")
+		add(cls, "accessibilityIndex", rawptr(proc "c" (self: id, cmd: SEL) -> int {
+			context = win.ctx
+			it := access_item(self)
+			return it == nil ? 0 : it.row < 0 ? -2 - it.row : it.row
+		}), "q@:")
 		add(cls, "accessibilityChildren", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.Array {
 			context = win.ctx
 			it := access_item(self)
@@ -288,7 +293,19 @@ access_classes :: proc() {
 			for o in access.objects do if o.obj == self do return access_children(o.item)
 			return nil
 		}
-		for name in ([]cstring{"accessibilityChildren", "accessibilityRows", "accessibilityVisibleRows"}) do add(cls, name, rawptr(rows), "@@:")
+		for name in ([]cstring{"accessibilityChildren", "accessibilityRows"}) do add(cls, name, rawptr(rows), "@@:")
+		add(cls, "accessibilityVisibleRows", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.Array {
+			context = win.ctx
+			access_item(self)
+			list := make([dynamic]id, context.temp_allocator)
+			for it in items do if it.role == .Row && !it.away && (it.row < 0) == (app.pal_mode != .None) do append(&list, access_object(it.id, .Row))
+			return access_array(list[:])
+		}), "@@:")
+		add(cls, "accessibilityRowCount", rawptr(proc "c" (self: id, cmd: SEL) -> int { // the rows far away are not in the array
+			context = win.ctx
+			access_item(self)
+			return app.pal_mode != .None ? len(app.pal_items) : app.rows
+		}), "q@:")
 		add(cls, "accessibilitySelectedRows", rawptr(proc "c" (self: id, cmd: SEL) -> ^NS.Array {
 			context = win.ctx
 			access_item(self)
@@ -300,7 +317,7 @@ access_classes :: proc() {
 			context = win.ctx
 			access_item(self)
 			r: Rect
-			for it in items do if it.role == .Row {
+			for it in items do if it.role == .Row && !it.away {
 				if r == {} do r = it.r
 				lo := [2]f32{min(r.x, it.r.x), min(r.y, it.r.y)}
 				r = {lo.x, lo.y, max(r.x + r.w, it.r.x + it.r.w) - lo.x, max(r.y + r.h, it.r.y + it.r.h) - lo.y}
@@ -447,6 +464,11 @@ access_tick :: proc() {
 	if access.press != 0 {
 		id := access.press
 		access.press = 0
+		for &it in items do if it.id == id && it.away {
+			focus_item(&it)
+			frame_build()
+			break
+		}
 		for it in items do if it.id == id {
 			if it.fold != .None && !access.menu do press({it.r.x + 12, it.r.y + it.r.h*0.5})
 			else do press_item(it, right = access.menu)

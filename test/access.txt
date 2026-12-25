@@ -65,3 +65,22 @@ expect-access AXButton Stage app.ts +press
 access-press Stage app.ts
 wait
 expect-access AXRow Staged Changes, 1 +press
+
+# a long list: all rows are counted, those near the view can be reached, and going to one brings it in view
+key esc
+sh mkdir many; for i in $(seq -w 1 300); do echo $i > many/f$i.txt; done
+wait
+view files
+wait
+access-open many, untracked
+wait
+expect-rows 308 75
+access-focus f050.txt, untracked
+expect-focus Row f050.txt, untracked
+access-press f090.txt, untracked
+expect-tab f090.txt
+key cmd+p
+wait
+type many
+wait
+expect-rows 200 60

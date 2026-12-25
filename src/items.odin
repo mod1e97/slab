@@ -19,7 +19,8 @@ Item :: struct {
 	menu:       bool,    // has one on the right button
 	fold:       Fold,
 	level:      int,
-	row:        int,     // in the list of the sidebar, also for the buttons on a row; -1 elsewhere
+	away:       bool,    // a row out of view, only there for VoiceOver
+	row:        int,     // in the list of the sidebar, also for the buttons on a row; -1 elsewhere, -2 and down in the palette
 	focus:      Focus,   // of a field
 	buf:        ^Buffer, // of a field or the text
 }
@@ -45,16 +46,17 @@ items_clear :: proc() {
 add_item :: proc(r: Rect, label: string, role := Role.Button, tip := "", on := false, off := false, loc := #caller_location) -> ^Item {
 	@(static) hidden: Item
 	seen := intersect(r, gfx.clip)
-	if seen.w < 4 || seen.h < 4 do return &hidden
+	away := seen.w < 4 || seen.h < 4
+	if away && !(access.on && role == .Row) do return &hidden
 	id := u64(loc.line) << 32 | u64(hash.fnv32a(transmute([]u8)tip, hash.fnv32a(transmute([]u8)label)) ~ u32(item_row + 1)*0x9e37_79b1)
-	append(&items, Item{r = seen, id = id, role = role, label = keep(label), tip = keep(tip), on = on, off = off, row = item_row})
+	append(&items, Item{r = away ? r : seen, away = away, id = id, role = role, label = keep(label), tip = keep(tip), on = on, off = off, row = item_row})
 	return &items[len(items) - 1]
 }
 
 focused_item :: proc() -> ^Item {
 	for &it in items do switch app.focus {
 	case .Control: if it.id == app.control do return &it
-	case .List: if it.role == .Row && it.row >= 0 && it.row == app.row[app.view] do return &it
+	case .List: if it.role == .Row && !it.away && it.row >= 0 && it.row == app.row[app.view] do return &it
 	case .Editor: if it.role == .Text do return &it
 	case .Find, .Replace, .Search, .Search_With, .Commit, .Palette: if it.role == .Field && it.focus == app.focus do return &it
 	}
@@ -68,8 +70,13 @@ focus_item :: proc(it: ^Item) {
 		if it.buf.single do it.buf.anchor, it.buf.cursor = 0, len(it.buf.text)
 	case .Text: app.focus = .Editor
 	case .Row:
+		if it.row < 0 {
+			app.pal_sel = -2 - it.row
+			break
+		}
 		app.focus = .List
 		app.row[app.view] = it.row
+		app.row_reveal = true
 	case:
 		app.focus = .Control
 		app.control = it.id
@@ -82,7 +89,7 @@ focus_item :: proc(it: ^Item) {
 focus_step :: proc(dir: int) {
 	cursor := app.row[app.view]
 	seen := false
-	for it in items do if it.role == .Row && it.row == cursor do seen = true
+	for it in items do if it.role == .Row && !it.away && it.row == cursor do seen = true
 	if !seen {
 		app.row_reveal = true
 		frame_build()
@@ -191,7 +198,7 @@ focus_ui :: proc() {
 tip_ui :: proc() {
 	SOON :: 500 * time.Millisecond
 	at: ^Item
-	#reverse for &it in items do if it.role != .Label && inside(it.r, input.mouse) {
+	#reverse for &it in items do if it.role != .Label && !it.away && inside(it.r, input.mouse) {
 		at = &it
 		break
 	}

@@ -33,16 +33,18 @@ Needs macOS 14 or later (only tried on Apple silicon), [Odin](https://odin-lang.
 | ⌘P, ⌃G | go to file, go to line |
 | ⌘R | switch repository, when the folder holds several |
 | ⌘O, ⌘N | open folder or file, new file (`a/b/c.ts` makes the folders) |
-| ⌘F, ⌘G, ⇧⌘G | find, next, previous; in a diff the next and previous change |
-| ⇧⌘F, ⇧⌘E, ⌃⇧G | search, files, source control |
-| ⇧⌘H, ⌘↩ | replace in files, replace all (in the replace box; asks first) |
+| ⌘F, ⌘G, ⇧⌘G | find in the file, next, previous; in a diff the next and previous change |
+| ⇧⌘F, ⇧⌘E, ⌃⇧G | search in files, files, source control |
+| ⇧⌘H, ⌘↩ | replace in files, replace all in files (in the replace box; asks first) |
 | ⌘W, ⇧⌘T, ⌘1–9 | close tab, reopen, switch |
-| ⌘B, ⌘+, ⌘−, ⌘0 | sidebar, zoom of the whole window |
+| ⌘B, ⌘+, ⌘−, ⌘0 | sidebar, zoom in, out, actual size (the whole window) |
 | ⌘↩ | commit (in the message box; commits everything if nothing is staged) |
 | ⇥, ⇧⇥, esc | from a list, a field or a button to the next one; back to the text |
 | ↑ ↓ ← →, space, ↩ | in the lists of the sidebar: move, fold, look at a file, open it |
 
-Every command is also in the menu bar.
+Every command is also in the menu bar. The ones there without a key are Rename, Move to Trash, Match Case and all of Git.
+
+The text of either side of a diff can be selected and copied; ↩ opens the file.
 
 ### Several repositories
 

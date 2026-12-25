@@ -826,6 +826,81 @@ sync_now :: proc() {
 	else do git_op(app.git, "Sync", {"push"})
 }
 
+// The commands of the menu bar that have no key everywhere. Without run it only says whether there is something to do.
+Command :: enum {New_Folder, Rename, Trash, Reveal, Replace, Replace_All, Replace_In_Files, Match_Case, Commit, Sync, Branches, Stage_All, Unstage_All, Discard_All}
+
+command :: proc(c: Command, run := true) -> (ok: bool) {
+	path: string // the selected row of the tree when that has the keyboard, else the open file
+	if app.focus == .List && app.view == .Files {
+		if i := app.row[.Files]; i < len(app.tree) do path = app.tree[i].path
+	} else if b := active_buffer(); b != nil do path = b.path
+	path = strings.clone(path, context.temp_allocator)
+	st := app.git.status
+	switch c {
+	case .New_Folder:
+		if ok = app.root != ""; ok && run do open_palette(.New_Folder, path == "" ? base_dir() : os.is_dir(path) ? path : dir_name(path))
+	case .Rename:
+		if ok = path != ""; ok && run do open_palette(.Rename, path)
+	case .Trash:
+		if ok = path != ""; ok && run do ask_trash(path)
+	case .Reveal:
+		if ok = path != ""; ok && run do reveal_in_finder(path)
+	case .Replace, .Replace_All:
+		b := active_buffer()
+		if ok = app.find_open && b != nil && !b.binary && len(app.find.text) > 0; ok && run do replace_one(c == .Replace_All)
+	case .Replace_In_Files:
+		if ok = app.view == .Search && can_replace(); ok && run do ask_replace_all()
+	case .Match_Case:
+		if ok = app.find_open || app.view == .Search; ok && run {
+			app.match_case = !app.match_case
+			if app.find_open do find_live()
+			if app.results != nil do start_search()
+		}
+	case .Commit:
+		if ok = st != nil && len(st.changes) > 0; ok && run {
+			show_view(.Git)
+			commit_now()
+		}
+	case .Sync:
+		if ok = st != nil; ok && run do sync_now()
+	case .Branches:
+		if ok = st != nil; ok && run do open_palette(.Branches)
+	case .Stage_All, .Discard_All, .Unstage_All:
+		if st != nil do for f in st.changes {
+			if c == .Unstage_All ? f.x != ' ' && f.x != '?' && !is_conflict(f) : f.y != ' ' do ok = true
+		}
+		if !ok || !run do break
+		if c == .Discard_All do ask_discard(true, "")
+		else if c == .Unstage_All do git_op(app.git, "Unstage", {"reset", "-q"})
+		else {
+			save_all()
+			git_op(app.git, "Stage", {"add", "-A"})
+		}
+	}
+	return
+}
+
+// Whether a key of the menu bar has something to do now.
+key_applies :: proc(k: Key) -> bool {
+	b := active_buffer()
+	diff := app.active < len(app.tabs) && app.tabs[app.active].diff != nil
+	switch k.r {
+	case 'n', 'p', 'e': return app.root != ""
+	case 'r': return app.multi
+	case 's': return b != nil && !b.binary
+	case 't': return len(app.closed) > 0
+	case '/': return b != nil && !b.binary && app.focus == .Editor
+	case 'f', 'h': return .Shift in k.mods ? app.root != "" : b != nil && !b.binary
+	case 'g':
+		if .Ctrl in k.mods do return .Shift in k.mods ? app.root != "" : b != nil && !b.binary
+		return diff || b != nil && len(app.find.text) > 0
+	case 'z', 'x', 'v': return focused() != nil && !focused().binary
+	case 'c', 'a': return diff || focused() != nil && !focused().binary
+	case '\t': return len(app.tabs) > 1
+	}
+	return true
+}
+
 // --- keyboard
 
 focused :: proc() -> ^Buffer {

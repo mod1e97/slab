@@ -305,9 +305,23 @@ make_view_class :: proc() -> ObjC.Class {
 		handle_key(menu_keys[item->tag()])
 		win.redraw = true
 	}
+	add(cls, "menuCommand:", rawptr(proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) {
+		context = win.ctx
+		command(Command(item->tag()))
+		win.redraw = true
+	}), "v@:@")
 	for name in ([]cstring{"menuKey:", "undo:", "redo:", "cut:", "copy:", "paste:", "selectAll:"}) do add(cls, name, rawptr(menu_key), "v@:@")
-	add(cls, "validateMenuItem:", rawptr(proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) -> bool { // not while a panel is open
-		return bool(win.window->isKeyWindow())
+	add(cls, "validateMenuItem:", rawptr(proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) -> bool {
+		if !win.window->isKeyWindow() do return false // a panel is open
+		context = win.ctx
+		if item->action() == intrinsics.objc_find_selector("menuCommand:") {
+			c := Command(item->tag())
+			if c == .Match_Case do item->setState(app.match_case ? 1 : 0)
+			return command(c, run = false)
+		}
+		k := menu_keys[item->tag()]
+		if k.r == 'b' do item->setTitle(app.side_hidden ? NS.AT("Show Sidebar") : NS.AT("Hide Sidebar"))
+		return key_applies(k)
 	}), "c@:@")
 	add(cls, "menuPick:", rawptr(proc "c" (self: id, cmd: SEL, item: ^NS.MenuItem) {
 		win.menu_pick = int(item->tag())
@@ -349,7 +363,7 @@ make_view_class :: proc() -> ObjC.Class {
 	add(cls, "accessibilityHitTest:", rawptr(proc "c" (self: id, cmd: SEL, p: CG.Point) -> id {
 		context = win.ctx
 		access_item(self)
-		#reverse for it in items {
+		#reverse for it in items do if !it.away {
 			r := screen_rect(it.r)
 			if p.x >= r.origin.x && p.x < r.origin.x + r.size.width && p.y >= r.origin.y && p.y < r.origin.y + r.size.height do return access_object(it.id, it.role)
 		}
@@ -405,7 +419,8 @@ set_marked :: proc(s: string) {
 
 menu_keys: [dynamic]Key // of the items that stand for a key, by tag
 
-// Every command is in the menu bar with its key, so it can be found there. The items press the key.
+// Every command is in the menu bar with its key, so it can be found there. The items press the key, or run a
+// command that has none.
 make_menu :: proc() {
 	bar := NS.Menu.alloc()->init()
 	item :: proc(m: ^NS.Menu, title: cstring, action: cstring, key: cstring, mods: Mods = {.Cmd}) -> ^NS.MenuItem {
@@ -414,6 +429,7 @@ make_menu :: proc() {
 		if .Cmd in mods do f += {.Command}
 		if .Shift in mods do f += {.Shift}
 		if .Ctrl in mods do f += {.Control}
+		if .Alt in mods do f += {.Option}
 		it->setKeyEquivalentModifierMask(f)
 		m->addItem(it)
 		return it
@@ -425,6 +441,11 @@ make_menu :: proc() {
 		c := string(key)[0]
 		append(&menu_keys, Key{code = c == '\t' ? KEY_TAB : 0xFFFF, r = rune(c), mods = mods})
 	}
+	run :: proc(m: ^NS.Menu, title: cstring, c: Command) {
+		it := item(m, title, "menuCommand:", "")
+		it->setTarget(NS.id(win.view))
+		it->setTag(NS.Integer(c))
+	}
 	sub :: proc(bar: ^NS.Menu, title: cstring) -> ^NS.Menu {
 		it := NS.MenuItem.alloc()->init()
 		m := NS.Menu.alloc()->initWithTitle(NS.String.stringWithUTF8String(title))
@@ -434,15 +455,25 @@ make_menu :: proc() {
 	}
 	line :: proc(m: ^NS.Menu) {m->addItem(NS.MenuItem.separatorItem())}
 	m := sub(bar, "slab")
+	item(m, "About slab", "orderFrontStandardAboutPanel:", "")
+	line(m)
 	item(m, "Hide slab", "hide:", "h")
+	item(m, "Hide Others", "hideOtherApplications:", "h", {.Cmd, .Alt})
+	item(m, "Show All", "unhideAllApplications:", "")
+	line(m)
 	item(m, "Quit slab", "terminate:", "q")
 	m = sub(bar, "File")
 	press(m, "New File…", "n")
+	run(m, "New Folder…", .New_Folder)
 	press(m, "Open…", "o")
 	line(m)
 	press(m, "Save", "s")
 	press(m, "Close Tab", "w")
 	press(m, "Reopen Closed Tab", "t", {.Cmd, .Shift})
+	line(m)
+	run(m, "Rename…", .Rename)
+	run(m, "Move to Trash…", .Trash)
+	run(m, "Reveal in Finder", .Reveal)
 	m = sub(bar, "Edit")
 	press(m, "Undo", "z", action = "undo:")
 	press(m, "Redo", "z", {.Cmd, .Shift}, action = "redo:")
@@ -457,16 +488,22 @@ make_menu :: proc() {
 	press(m, "Find in File", "f")
 	press(m, "Find Next", "g")
 	press(m, "Find Previous", "g", {.Cmd, .Shift})
-	press(m, "Find in Project", "f", {.Cmd, .Shift})
-	press(m, "Replace in Project", "h", {.Cmd, .Shift})
+	run(m, "Replace", .Replace)
+	run(m, "Replace All", .Replace_All)
+	line(m)
+	press(m, "Search in Files", "f", {.Cmd, .Shift})
+	press(m, "Replace in Files", "h", {.Cmd, .Shift})
+	run(m, "Replace All in Files…", .Replace_In_Files)
+	line(m)
+	run(m, "Match Case", .Match_Case)
 	m = sub(bar, "View")
 	press(m, "Files", "e", {.Cmd, .Shift})
 	press(m, "Source Control", "g", {.Ctrl, .Shift})
-	press(m, "Show or Hide Sidebar", "b")
+	press(m, "Hide Sidebar", "b")
 	line(m)
-	press(m, "Bigger Text", "+")
-	press(m, "Smaller Text", "-")
-	press(m, "Default Text Size", "0")
+	press(m, "Zoom In", "+")
+	press(m, "Zoom Out", "-")
+	press(m, "Actual Size", "0")
 	line(m)
 	item(m, "Enter Full Screen", "toggleFullScreen:", "f", {.Cmd, .Ctrl})
 	m = sub(bar, "Go")
@@ -476,6 +513,14 @@ make_menu :: proc() {
 	line(m)
 	press(m, "Next Tab", "\t", {.Ctrl})
 	press(m, "Previous Tab", "\t", {.Ctrl, .Shift})
+	m = sub(bar, "Git")
+	run(m, "Commit", .Commit)
+	run(m, "Pull and Push", .Sync)
+	run(m, "Switch Branch…", .Branches)
+	line(m)
+	run(m, "Stage All", .Stage_All)
+	run(m, "Unstage All", .Unstage_All)
+	run(m, "Discard All Changes…", .Discard_All)
 	m = sub(bar, "Window")
 	item(m, "Minimize", "performMiniaturize:", "m")
 	item(m, "Zoom", "performZoom:", "")

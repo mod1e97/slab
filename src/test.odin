@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:image"
 import "core:image/png"
 import "core:os"
+import "core:reflect"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -151,6 +152,15 @@ test_run :: proc(script: string) {
 			found := false
 			for l in strings.split_lines(tree, context.temp_allocator) do if strings.trim_space(l) == rest do found = true
 			check(n, "access", found ? rest : tree, rest, &failed)
+		case "expect-rows": // how many VoiceOver is told of, and how many of them it can go to now
+			list := (^NS.Object)(access_object(app.pal_mode != .None ? PAL_LIST : SIDE_LIST))
+			got := fmt.tprintf("%d %d", intrinsics.objc_send(int, list, "accessibilityRowCount"), int(intrinsics.objc_send(^NS.Array, list, "accessibilityRows")->count()))
+			check(n, "rows", got, rest, &failed)
+		case "menu", "expect-menu": // a command of the menu bar, and whether it is enabled
+			name, _, want := strings.partition(rest, " ")
+			c, _ := reflect.enum_from_name(Command, name)
+			ok := command(c, run = cmd == "menu")
+			check(n, "menu", ok ? "on" : "off", cmd == "menu" ? "on" : want, &failed)
 		case "expect-line": // number and text of a line of the focused text, as VoiceOver reads it
 			obj := intrinsics.objc_send(^NS.Object, test_view(), "accessibilityFocusedUIElement")
 			l := intrinsics.objc_send(int, obj, "accessibilityInsertionPointLineNumber")
